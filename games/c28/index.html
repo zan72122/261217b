@@ -1,0 +1,2630 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>つめたい て</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #2a1b14;
+    touch-action: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+    border-radius: 12px;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const W = 1180;
+  const H = 820;
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+
+  function resize() {
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    const scale = Math.min(ww / W, wh / H);
+    const cw = Math.floor(W * scale);
+    const ch = Math.floor(H * scale);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    canvas.style.width = cw + 'px';
+    canvas.style.height = ch + 'px';
+    canvas.width = Math.floor(W * dpr);
+    canvas.height = Math.floor(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const rect = canvas.getBoundingClientRect();
+    viewScale = W / rect.width;
+    viewOffsetX = rect.left;
+    viewOffsetY = rect.top;
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 120));
+  resize();
+
+  // =========================================================================
+  // WebAudio 優しいサウンド合成
+  // =========================================================================
+  let audioCtx = null;
+  let masterGain = null;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.28;
+      masterGain.connect(audioCtx.destination);
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playTone(freq, type, dur, vol, slideTo = null, delay = 0) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo !== null) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), now + dur);
+    }
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + Math.min(0.025, dur * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(gain);
+    gain.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  function playSoftNoise(dur, filterFreq, q, vol, delay = 0) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime + delay;
+    const len = Math.floor(audioCtx.sampleRate * dur);
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1);
+    }
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(filterFreq, now);
+    filter.Q.setValueAtTime(q, now);
+
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + dur * 0.25);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(masterGain);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+  }
+
+  function sfxSplashChill(chillLevel) {
+    ensureAudio();
+    // 優しい水音「ちゃぷん」
+    playTone(300, 'sine', 0.14, 0.35, 540, 0);
+    playTone(480, 'sine', 0.12, 0.22, 340, 0.05);
+    playSoftNoise(0.16, 950, 1.8, 0.18, 0);
+    // 氷の澄んだ音（冷えるほど音程が上がる）
+    const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    const idx = Math.min(notes.length - 1, Math.floor(chillLevel * notes.length));
+    const base = notes[idx];
+    playTone(base, 'sine', 0.28, 0.25, null, 0.03);
+    playTone(base * 1.5, 'sine', 0.22, 0.12, null, 0.07);
+    if (chillLevel >= 0.96) {
+      playTone(1046.5, 'sine', 0.35, 0.2, null, 0.1);
+      playTone(1318.5, 'sine', 0.4, 0.18, null, 0.17);
+    }
+  }
+
+  function sfxWarmBreath() {
+    if (!audioCtx) return;
+    // 温かい寝息でぬるくなる音「ぽわ〜ん」
+    playSoftNoise(0.55, 420, 1.4, 0.16, 0);
+    playTone(440, 'sine', 0.35, 0.16, 330, 0.05);
+    playTone(349.23, 'triangle', 0.4, 0.12, 261.63, 0.15);
+  }
+
+  function sfxCozyTouch() {
+    ensureAudio();
+    // あったか〜い♪ の優しいアルペジオ
+    const chord = [349.23, 440.0, 523.25, 659.25];
+    chord.forEach((f, i) => {
+      playTone(f, 'sine', 0.55, 0.22, null, i * 0.09);
+      playTone(f * 0.5, 'triangle', 0.55, 0.1, null, i * 0.09);
+    });
+  }
+
+  function sfxColdShockAndJump() {
+    ensureAudio();
+    // ピタッ！（ひんやりクリスタル）
+    playTone(1174.66, 'sine', 0.18, 0.24, 1567.98, 0);
+    playTone(880, 'triangle', 0.16, 0.18, null, 0.02);
+
+    // 0.2秒後に「ぴょーーーん！！」と飛び上がる音
+    playTone(260, 'sine', 0.42, 0.34, 880, 0.20);
+    playTone(330, 'triangle', 0.38, 0.20, 990, 0.22);
+    playSoftNoise(0.28, 600, 1.2, 0.18, 0.20); // 毛布が舞う音
+
+    // ドタバタ大騒ぎの楽しいマリンバ風フレーズ
+    const melody = [523.25, 659.25, 783.99, 659.25, 880.0, 783.99, 1046.5];
+    melody.forEach((f, i) => {
+      playTone(f, 'sine', 0.18, 0.22, null, 0.62 + i * 0.14);
+      playTone(f * 0.5, 'triangle', 0.16, 0.12, null, 0.62 + i * 0.14);
+    });
+  }
+
+  function sfxCollectHop() {
+    if (!audioCtx) return;
+    playTone(523.25, 'sine', 0.22, 0.2, 783.99, 0);
+    playTone(1046.5, 'sine', 0.38, 0.22, null, 0.14);
+  }
+
+  function sfxAnimalCute(seed) {
+    ensureAudio();
+    const bases = [520, 620, 440, 390, 560, 680, 740, 590];
+    const b = bases[seed % bases.length];
+    playTone(b, 'sine', 0.16, 0.2, b * 1.28, 0);
+    playTone(b * 1.25, 'sine', 0.2, 0.18, b * 1.05, 0.11);
+  }
+
+  function sfxTwitch() {
+    if (!audioCtx) return;
+    playTone(420, 'sine', 0.09, 0.09, 490, 0);
+  }
+
+  // 静かなオルゴール風子守唄（寝ている間だけぽろん…ぽろん…と小さく鳴る）
+  const lullabyNotes = [523.25, 659.25, 587.33, 440.0, 523.25, 587.33, 392.0, 440.0];
+  let lullabyIdx = 0;
+  let lullabyTimer = 1.8;
+
+  // =========================================================================
+  // 動物データ（8種類）
+  // =========================================================================
+  const ANIMALS = [
+    { id: 'cat',     body: '#f4a75b', sub: '#ffe8c8', earIn: '#f7b2b7', nose: '#e57373', stripe: '#c9722c' },
+    { id: 'rabbit',  body: '#fff9f5', sub: '#ffffff', earIn: '#f9bbc2', nose: '#f28b9c', stripe: null },
+    { id: 'panda',   body: '#fbfbfb', sub: '#2f3238', earIn: '#2f3238', nose: '#2f3238', stripe: null },
+    { id: 'bear',    body: '#a87048', sub: '#e8cba8', earIn: '#d9b088', nose: '#4e311f', stripe: null },
+    { id: 'dog',     body: '#df9448', sub: '#fff5e4', earIn: '#f2c199', nose: '#3c2a21', stripe: null },
+    { id: 'penguin', body: '#7c94ad', sub: '#ffffff', earIn: '#7c94ad', nose: '#ffb732', stripe: null },
+    { id: 'hamster', body: '#f5bd73', sub: '#fffaf0', earIn: '#f4a8a8', nose: '#e8878e', stripe: null },
+    { id: 'fox',     body: '#eb7d3c', sub: '#fff6ea', earIn: '#4a3328', nose: '#3a261d', stripe: '#ffffff' }
+  ];
+
+  // コレクションソファの席座標（8席）
+  const SOFA_SEATS = [];
+  for (let i = 0; i < 8; i++) {
+    SOFA_SEATS.push({
+      x: 448 + i * 84,
+      y: 288 + (i % 2) * 5
+    });
+  }
+
+  // =========================================================================
+  // ゲーム状態管理
+  // =========================================================================
+  const BOWL = { x: 965, y: 590, rx: 122, ry: 68 };
+  const BED  = { x: 515, y: 585 };
+  // 寝ている動物のほっぺ・首筋ターゲット位置
+  function getCheekPos() {
+    return { x: BED.x + 76, y: BED.y - 44 };
+  }
+
+  let animalQueueIdx = 0;
+  let currentAnimal = {
+    typeIdx: 0,
+    x: BED.x,
+    y: BED.y - 25,
+    vy: 0,
+    jumpY: 0,
+    rot: 0,
+    scaleX: 1,
+    scaleY: 1,
+    sleepPhase: 'DEEP', // 'DEEP' | 'TWITCH' | 'PEEK'
+    phaseTimer: 4.8,
+    breathPhase: 0,
+    panicPhase: 0,
+    moveProgress: 0,
+    startX: 0,
+    startY: 0,
+    targetSeatIdx: 0,
+    crownLevel: 0
+  };
+
+  // ソファに集まった動物たち（typeIdx ごとに記録）
+  const collected = new Array(8).fill(null);
+  // 例: { typeIdx, bounce: 0, blinkTimer: 2, phase: rand, crown: 0, away: false }
+
+  // 毛布オブジェクト
+  const blanket = {
+    x: BED.x - 18,
+    y: BED.y - 8,
+    vx: 0,
+    vy: 0,
+    rot: 0,
+    vrot: 0,
+    kicked: false,
+    alpha: 1
+  };
+
+  // シーン状態: 'ENTERING' | 'SLEEPING' | 'REACT_WARM' | 'REACT_COLD_HIT' | 'REACT_COLD_PANIC' | 'MOVING_TO_SOFA'
+  let sceneState = 'SLEEPING';
+  let stateTimer = 0;
+  let idleHintTimer = 2.5;
+
+  // プレイヤーの大きな手キャラクター
+  const hand = {
+    x: 830,
+    y: 470,
+    targetX: 830,
+    targetY: 470,
+    vx: 0,
+    vy: 0,
+    rot: -0.15,
+    isDragging: false,
+    pointerId: null,
+    dragOffsetX: 0,
+    dragOffsetY: 0,
+    downX: 0,
+    downY: 0,
+    downTime: 0,
+    movedWhileDown: false,
+    inBowl: false,
+    nearCheek: false,
+    chill: 0,          // 0.0 (ぽかぽかピンク) ～ 1.0 (キンキン青)
+    shiverPhase: 0,
+    tapBounce: 0,
+    pressOffset: 0,
+    blinkTimer: 3.2,
+    warmBreathCooldown: 0
+  };
+
+  // 氷水ボウル内の角氷
+  const iceCubes = [
+    { ox: -56, oy: -6, size: 30, rot: 0.2,  back: true,  bob: 0.0, vy: 0, yOff: 0 },
+    { ox:   6, oy: -12, size: 32, rot: -0.25, back: true,  bob: 1.5, vy: 0, yOff: 0 },
+    { ox:  58, oy: -5, size: 28, rot: 0.35, back: true,  bob: 3.1, vy: 0, yOff: 0 },
+    { ox: -32, oy: 12, size: 34, rot: -0.18, back: false, bob: 2.2, vy: 0, yOff: 0 },
+    { ox:  34, oy: 14, size: 32, rot: 0.28, back: false, bob: 4.4, vy: 0, yOff: 0 },
+    { ox:   0, oy: 18, size: 27, rot: 0.08, back: false, bob: 5.3, vy: 0, yOff: 0 }
+  ];
+  let bowlWaveAmp = 0;
+
+  // 背景環境パーティクル
+  const snowFlakes = [];
+  for (let i = 0; i < 55; i++) {
+    snowFlakes.push({
+      x: Math.random() * 340,
+      y: Math.random() * 230,
+      r: 1.6 + Math.random() * 3.2,
+      vy: 18 + Math.random() * 28,
+      vx: -8 + Math.random() * 16,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  const embers = [];
+  const steamPuffs = [];
+  const sleepBubbles = [];
+  const fxParticles = []; // 水しぶき、冷気結晶、ハート、温かい息、紙吹雪など
+
+  function spawnParticle(p) {
+    if (fxParticles.length > 240) fxParticles.shift();
+    fxParticles.push(p);
+  }
+
+  // =========================================================================
+  // ラウンド初期化・動物切り替え
+  // =========================================================================
+  function setupAnimal(typeIdx, withEnterAnim) {
+    const existing = collected[typeIdx];
+    const crown = existing ? existing.crown : 0;
+    if (existing) {
+      existing.away = true;
+    }
+
+    currentAnimal.typeIdx = typeIdx;
+    currentAnimal.crownLevel = crown;
+    currentAnimal.sleepPhase = 'DEEP';
+    currentAnimal.phaseTimer = 4.6 + Math.random() * 1.4;
+    currentAnimal.jumpY = 0;
+    currentAnimal.rot = 0;
+    currentAnimal.scaleX = 1;
+    currentAnimal.scaleY = 1;
+    currentAnimal.panicPhase = 0;
+
+    blanket.x = BED.x - 18;
+    blanket.y = BED.y - 8;
+    blanket.vx = 0;
+    blanket.vy = 0;
+    blanket.rot = 0;
+    blanket.vrot = 0;
+    blanket.kicked = false;
+
+    if (withEnterAnim) {
+      sceneState = 'ENTERING';
+      stateTimer = 0.85;
+      currentAnimal.x = BED.x - 240;
+      currentAnimal.y = BED.y - 25;
+      blanket.alpha = 0;
+    } else {
+      sceneState = 'SLEEPING';
+      stateTimer = 0;
+      currentAnimal.x = BED.x;
+      currentAnimal.y = BED.y - 25;
+      blanket.alpha = 1;
+    }
+  }
+
+  setupAnimal(0, false);
+
+  // =========================================================================
+  // エフェクト生成ヘルパー
+  // =========================================================================
+  function emitWaterSplash(cx, cy, count, chill) {
+    bowlWaveAmp = 1.0;
+    iceCubes.forEach(c => {
+      c.vy = -70 - Math.random() * 65;
+    });
+    for (let i = 0; i < count; i++) {
+      const ang = -Math.PI * (0.15 + Math.random() * 0.7);
+      const spd = 90 + Math.random() * 170;
+      spawnParticle({
+        kind: Math.random() < chill * 0.65 ? 'crystal' : 'drop',
+        x: cx + (Math.random() - 0.5) * 80,
+        y: cy - 10 + (Math.random() - 0.5) * 20,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 40,
+        g: 460,
+        size: 5 + Math.random() * 6,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 6,
+        life: 0.65 + Math.random() * 0.25,
+        maxLife: 0.9,
+        color: chill > 0.5 ? '#9be7ff' : '#bceeff'
+      });
+    }
+  }
+
+  function emitColdImpact(cx, cy) {
+    for (let i = 0; i < 22; i++) {
+      const ang = (Math.PI * 2 * i) / 22 + (Math.random() - 0.5) * 0.2;
+      const spd = 110 + Math.random() * 190;
+      spawnParticle({
+        kind: i % 2 === 0 ? 'crystal' : 'star',
+        x: cx,
+        y: cy,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        g: 120,
+        size: 8 + Math.random() * 8,
+        rot: Math.random() * Math.PI,
+        vrot: (Math.random() - 0.5) * 8,
+        life: 0.75 + Math.random() * 0.3,
+        maxLife: 1.05,
+        color: i % 3 === 0 ? '#ffffff' : '#7ce0ff'
+      });
+    }
+  }
+
+  function emitCozyHearts(cx, cy) {
+    for (let i = 0; i < 8; i++) {
+      spawnParticle({
+        kind: 'heart',
+        x: cx + (Math.random() - 0.5) * 80,
+        y: cy - 10 + (Math.random() - 0.5) * 30,
+        vx: (Math.random() - 0.5) * 40,
+        vy: -55 - Math.random() * 55,
+        g: -12,
+        size: 10 + Math.random() * 8,
+        rot: 0,
+        vrot: 0,
+        life: 1.2 + Math.random() * 0.4,
+        maxLife: 1.6,
+        color: i % 2 === 0 ? '#ff8da1' : '#ffb385'
+      });
+    }
+  }
+
+  function emitWarmBreathCloud(fromX, fromY, toX, toY) {
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const dist = Math.hypot(dx, dy) || 1;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    for (let i = 0; i < 4; i++) {
+      spawnParticle({
+        kind: 'warmPuff',
+        x: fromX + (Math.random() - 0.5) * 24,
+        y: fromY + (Math.random() - 0.5) * 24,
+        vx: nx * (110 + Math.random() * 70) + (Math.random() - 0.5) * 35,
+        vy: ny * (110 + Math.random() * 70) - 20,
+        g: -30,
+        size: 16 + Math.random() * 14,
+        rot: 0,
+        vrot: 0,
+        life: 0.75,
+        maxLife: 0.75,
+        color: '#ffb076'
+      });
+    }
+  }
+
+  function emitCelebrationConfetti() {
+    const cols = ['#ff8da1', '#ffd166', '#7ce0ff', '#a8e6cf', '#cdb4db'];
+    for (let i = 0; i < 36; i++) {
+      spawnParticle({
+        kind: i % 3 === 0 ? 'heart' : 'star',
+        x: 420 + Math.random() * 640,
+        y: 150 + Math.random() * 100,
+        vx: (Math.random() - 0.5) * 140,
+        vy: -60 - Math.random() * 110,
+        g: 150,
+        size: 8 + Math.random() * 7,
+        rot: Math.random() * Math.PI,
+        vrot: (Math.random() - 0.5) * 5,
+        life: 1.5 + Math.random() * 0.6,
+        maxLife: 2.1,
+        color: cols[i % cols.length]
+      });
+    }
+  }
+
+  // =========================================================================
+  // アクション処理（冷やす / ほっぺに押し当てる）
+  // =========================================================================
+  function isPointInBowl(x, y, margin = 22) {
+    const dx = (x - BOWL.x) / (BOWL.rx + margin);
+    const dy = (y - (BOWL.y - 10)) / (BOWL.ry + margin);
+    return (dx * dx + dy * dy) <= 1;
+  }
+
+  function isPointNearCheek(x, y) {
+    if (sceneState !== 'SLEEPING') return false;
+    const cheek = getCheekPos();
+    // 手の指先（左側: x - 48, y + 6）または手の中心のどちらかが近ければOK
+    const dCenter = Math.hypot(x - cheek.x, y - cheek.y);
+    const dTips   = Math.hypot((x - 45) - cheek.x, (y + 5) - cheek.y);
+    return Math.min(dCenter, dTips) <= 112;
+  }
+
+  function putHandIntoBowl() {
+    hand.inBowl = true;
+    hand.nearCheek = false;
+    hand.targetX = BOWL.x + 8;
+    hand.targetY = BOWL.y - 26;
+    hand.tapBounce = 1.0;
+    const prev = hand.chill;
+    hand.chill = Math.min(1, hand.chill + 0.22);
+    emitWaterSplash(BOWL.x, BOWL.y - 8, 8, hand.chill);
+    if (hand.chill > prev + 0.02) {
+      sfxSplashChill(hand.chill);
+    } else {
+      sfxSplashChill(hand.chill);
+    }
+  }
+
+  function tapChillInBowl() {
+    hand.inBowl = true;
+    hand.targetX = BOWL.x + (Math.random() - 0.5) * 18;
+    hand.targetY = BOWL.y - 18;
+    hand.tapBounce = 1.0;
+    hand.chill = Math.min(1, hand.chill + 0.26);
+    emitWaterSplash(BOWL.x, BOWL.y - 8, 13, hand.chill);
+    sfxSplashChill(hand.chill);
+  }
+
+  function triggerPressOnCheek() {
+    if (sceneState !== 'SLEEPING') return;
+    const cheek = getCheekPos();
+    hand.isDragging = false;
+    hand.pointerId = null;
+    hand.targetX = cheek.x + 42;
+    hand.targetY = cheek.y - 6;
+    hand.pressOffset = 1.0;
+
+    if (hand.chill >= 0.52) {
+      // 大成功！冷たい手でびっくり飛び上がる！
+      sceneState = 'REACT_COLD_HIT';
+      stateTimer = 0.22;
+      emitColdImpact(cheek.x, cheek.y);
+      sfxColdShockAndJump();
+    } else {
+      // 手が温まっているので「あったか〜い♪」
+      sceneState = 'REACT_WARM';
+      stateTimer = 1.85;
+      emitCozyHearts(cheek.x - 10, cheek.y - 25);
+      sfxCozyTouch();
+    }
+  }
+
+  // =========================================================================
+  // ポインター入力（タップ＆ドラッグ）
+  // =========================================================================
+  function getCanvasPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (W / rect.width),
+      y: (e.clientY - rect.top) * (H / rect.height)
+    };
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    ensureAudio();
+    idleHintTimer = 0;
+
+    const p = getCanvasPos(e);
+
+    // すでにドラッグ中にもう片方の指でタップした場合（マルチタッチ押し当て・水叩き補助）
+    if (hand.isDragging && hand.pointerId !== e.pointerId) {
+      if (hand.inBowl) {
+        tapChillInBowl();
+      } else if (isPointNearCheek(hand.x, hand.y)) {
+        triggerPressOnCheek();
+      }
+      return;
+    }
+
+    const distToHand = Math.hypot(p.x - hand.x, p.y - hand.y);
+
+    // 1) 手のキャラクター（半径100pxの広い範囲）に触れた場合：ドラッグまたはタップ準備
+    if (distToHand <= 105) {
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      hand.isDragging = true;
+      hand.pointerId = e.pointerId;
+      hand.dragOffsetX = hand.x - p.x;
+      hand.dragOffsetY = hand.y - p.y;
+      // 指で隠れにくいよう少しだけ上にオフセット補正
+      if (Math.abs(hand.dragOffsetY) < 15) hand.dragOffsetY = -18;
+      hand.downX = p.x;
+      hand.downY = p.y;
+      hand.downTime = performance.now();
+      hand.movedWhileDown = false;
+      return;
+    }
+
+    // 2) 手がほっぺの近くで待機しているときに、動物のほっぺ周辺を直接タップした場合 → 押し当て！
+    if (hand.nearCheek && sceneState === 'SLEEPING') {
+      const cheek = getCheekPos();
+      if (Math.hypot(p.x - cheek.x, p.y - cheek.y) <= 130) {
+        triggerPressOnCheek();
+        return;
+      }
+    }
+
+    // 3) 氷水ボウルを直接タップした場合
+    if (isPointInBowl(p.x, p.y, 28)) {
+      if (hand.inBowl) {
+        tapChillInBowl();
+      } else {
+        putHandIntoBowl();
+      }
+      return;
+    }
+
+    // 4) コレクション席の動物をタップしたら可愛く跳ねて鳴くおまけ反応
+    for (let i = 0; i < SOFA_SEATS.length; i++) {
+      const item = collected[i];
+      if (item && !item.away) {
+        const s = SOFA_SEATS[i];
+        if (Math.hypot(p.x - s.x, p.y - s.y) <= 46) {
+          item.bounce = 1.0;
+          sfxAnimalCute(item.typeIdx);
+          spawnParticle({
+            kind: 'heart',
+            x: s.x,
+            y: s.y - 36,
+            vx: (Math.random() - 0.5) * 25,
+            vy: -55,
+            g: -10,
+            size: 10,
+            rot: 0,
+            vrot: 0,
+            life: 0.9,
+            maxLife: 0.9,
+            color: '#ff9ebb'
+          });
+          return;
+        }
+      }
+    }
+
+    // 5) 暖炉やマグカップのちょっとした背景タッチ反応
+    if (Math.hypot(p.x - 175, p.y - 365) < 75) {
+      for (let i = 0; i < 8; i++) {
+        embers.push({
+          x: 175 + (Math.random() - 0.5) * 50,
+          y: 385,
+          vx: (Math.random() - 0.5) * 35,
+          vy: -55 - Math.random() * 60,
+          r: 2 + Math.random() * 2.5,
+          life: 1.0
+        });
+      }
+      playTone(320, 'triangle', 0.12, 0.08, 480);
+    } else if (Math.hypot(p.x - 318, p.y - 405) < 42) {
+      for (let i = 0; i < 3; i++) {
+        steamPuffs.push({
+          x: 316 + (Math.random() - 0.5) * 12,
+          y: 382,
+          r: 7 + Math.random() * 5,
+          vy: -28 - Math.random() * 14,
+          phase: Math.random() * Math.PI * 2,
+          life: 1.3
+        });
+      }
+      playTone(587.33, 'sine', 0.15, 0.08, 659.25);
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!hand.isDragging || hand.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const p = getCanvasPos(e);
+    const moveDist = Math.hypot(p.x - hand.downX, p.y - hand.downY);
+    if (moveDist > 14) {
+      hand.movedWhileDown = true;
+    }
+
+    const nx = Math.max(70, Math.min(W - 65, p.x + hand.dragOffsetX));
+    const ny = Math.max(85, Math.min(H - 65, p.y + hand.dragOffsetY));
+    hand.targetX = nx;
+    hand.targetY = ny;
+
+    // もしREACT_WARM中に手を引っ張ったらすぐ通常状態に戻してテンポよく遊べるようにする
+    if (sceneState === 'REACT_WARM' && hand.movedWhileDown) {
+      sceneState = 'SLEEPING';
+    }
+
+    const nowInBowl = isPointInBowl(nx, ny, 14);
+    if (nowInBowl && !hand.inBowl) {
+      hand.inBowl = true;
+      hand.chill = Math.min(1, hand.chill + 0.18);
+      emitWaterSplash(BOWL.x, BOWL.y - 8, 7, hand.chill);
+      sfxSplashChill(hand.chill);
+    } else if (!nowInBowl && hand.inBowl) {
+      hand.inBowl = false;
+    }
+
+    hand.nearCheek = !hand.inBowl && isPointNearCheek(nx, ny);
+  }, { passive: false });
+
+  function handlePointerUp(e) {
+    if (!hand.isDragging || hand.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const elapsed = performance.now() - hand.downTime;
+    const wasTap = !hand.movedWhileDown && elapsed < 480;
+
+    hand.isDragging = false;
+    hand.pointerId = null;
+
+    if (wasTap) {
+      // タップ操作だった場合
+      if (hand.inBowl || isPointInBowl(hand.x, hand.y, 26)) {
+        tapChillInBowl();
+      } else if (isPointNearCheek(hand.x, hand.y)) {
+        triggerPressOnCheek();
+      } else {
+        hand.tapBounce = 0.7;
+        playTone(392, 'sine', 0.1, 0.12, 440);
+      }
+      return;
+    }
+
+    // ドラッグ終了時：氷水ボウルの近くで離したらチャプンと吸着
+    if (isPointInBowl(hand.targetX, hand.targetY, 26)) {
+      if (!hand.inBowl) {
+        putHandIntoBowl();
+      } else {
+        hand.targetX = BOWL.x + 6;
+        hand.targetY = BOWL.y - 24;
+      }
+      return;
+    }
+
+    // ほっぺの近くで離したら、ほっぺのすぐ横にそっとホバー待機してタップを待つ
+    if (isPointNearCheek(hand.targetX, hand.targetY)) {
+      const cheek = getCheekPos();
+      hand.nearCheek = true;
+      hand.targetX = cheek.x + 56;
+      hand.targetY = cheek.y - 10;
+    } else {
+      hand.nearCheek = false;
+    }
+  }
+
+  canvas.addEventListener('pointerup', handlePointerUp, { passive: false });
+  canvas.addEventListener('pointercancel', handlePointerUp, { passive: false });
+
+  // =========================================================================
+  // 毎フレーム更新処理
+  // =========================================================================
+  let globalTime = 0;
+  let lastTime = performance.now();
+
+  function update(dt) {
+    globalTime += dt;
+    idleHintTimer += dt;
+
+    // --- 環境パーティクル更新 ---
+    // 1. 窓の外の雪
+    for (const s of snowFlakes) {
+      s.y += s.vy * dt;
+      s.x += (s.vx + Math.sin(globalTime * 1.6 + s.phase) * 10) * dt;
+      if (s.y > 235) { s.y = -6; s.x = Math.random() * 340; }
+      if (s.x < -10) s.x = 345;
+      if (s.x > 350) s.x = -5;
+    }
+
+    // 2. 暖炉の火の粉
+    if (Math.random() < dt * 4.5) {
+      embers.push({
+        x: 175 + (Math.random() - 0.5) * 44,
+        y: 392,
+        vx: (Math.random() - 0.5) * 18,
+        vy: -28 - Math.random() * 36,
+        r: 1.5 + Math.random() * 2.2,
+        life: 1.0
+      });
+    }
+    for (let i = embers.length - 1; i >= 0; i--) {
+      const em = embers[i];
+      em.x += em.vx * dt;
+      em.y += em.vy * dt;
+      em.life -= dt * 0.85;
+      if (em.life <= 0 || em.y < 305) embers.splice(i, 1);
+    }
+
+    // 3. マグカップの湯気
+    if (Math.random() < dt * 2.4) {
+      steamPuffs.push({
+        x: 318 + (Math.random() - 0.5) * 10,
+        y: 382,
+        r: 6 + Math.random() * 5,
+        vy: -22 - Math.random() * 10,
+        phase: Math.random() * Math.PI * 2,
+        life: 1.35
+      });
+    }
+    for (let i = steamPuffs.length - 1; i >= 0; i--) {
+      const sp = steamPuffs[i];
+      sp.y += sp.vy * dt;
+      sp.x += Math.sin(globalTime * 2.5 + sp.phase) * 11 * dt;
+      sp.r += dt * 7;
+      sp.life -= dt * 0.72;
+      if (sp.life <= 0) steamPuffs.splice(i, 1);
+    }
+
+    // 4. 氷水ボウルの氷と冷気
+    bowlWaveAmp = Math.max(0, bowlWaveAmp - dt * 1.4);
+    for (const c of iceCubes) {
+      c.vy += 320 * dt;
+      c.yOff += c.vy * dt;
+      if (c.yOff > 0) {
+        c.yOff = 0;
+        c.vy *= -0.32;
+        if (Math.abs(c.vy) < 8) c.vy = 0;
+      }
+    }
+    // 氷水ボウルからの冷気の白い靄
+    if (Math.random() < dt * 4.0) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      spawnParticle({
+        kind: 'mist',
+        x: BOWL.x + (Math.random() - 0.5) * 180,
+        y: BOWL.y - 25 + Math.random() * 20,
+        vx: side * (12 + Math.random() * 18),
+        vy: 14 + Math.random() * 16,
+        g: 10,
+        size: 14 + Math.random() * 14,
+        rot: 0,
+        vrot: 0,
+        life: 1.1,
+        maxLife: 1.1,
+        color: '#dff6ff'
+      });
+    }
+
+    // しばらく無操作で手が冷えていないとき、氷水ボウルがキランと光って誘う
+    if (idleHintTimer > 4.0 && hand.chill < 0.3 && !hand.inBowl) {
+      idleHintTimer = 1.6;
+      bowlWaveAmp = 0.45;
+      spawnParticle({
+        kind: 'star',
+        x: BOWL.x + (Math.random() - 0.5) * 100,
+        y: BOWL.y - 28,
+        vx: 0,
+        vy: -28,
+        g: 0,
+        size: 11,
+        rot: 0,
+        vrot: 2,
+        life: 0.9,
+        maxLife: 0.9,
+        color: '#ffffff'
+      });
+    }
+
+    // 5. コレクションソファの動物たちの常時アニメーション
+    for (let i = 0; i < collected.length; i++) {
+      const item = collected[i];
+      if (!item) continue;
+      item.bounce = Math.max(0, item.bounce - dt * 2.8);
+      item.blinkTimer -= dt;
+      if (item.blinkTimer <= -0.14) {
+        item.blinkTimer = 2.4 + Math.random() * 3.2;
+      }
+    }
+
+    // --- 手キャラクターの物理・温度更新 ---
+    const followSpeed = hand.isDragging ? 26 : 14;
+    const prevX = hand.x;
+    const prevY = hand.y;
+    hand.x += (hand.targetX - hand.x) * Math.min(1, followSpeed * dt);
+    hand.y += (hand.targetY - hand.y) * Math.min(1, followSpeed * dt);
+    hand.vx = (hand.x - prevX) / Math.max(0.001, dt);
+    hand.vy = (hand.y - prevY) / Math.max(0.001, dt);
+
+    // 手の角度（ボウル内では少し下向きに浸かり、通常時は移動速度と位置で自然に傾く）
+    const desiredRot = hand.inBowl
+      ? -0.38
+      : (hand.nearCheek ? 0.08 : Math.max(-0.35, Math.min(0.35, hand.vx * 0.00045 - 0.06)));
+    hand.rot += (desiredRot - hand.rot) * Math.min(1, 12 * dt);
+
+    hand.tapBounce = Math.max(0, hand.tapBounce - dt * 4.2);
+    hand.pressOffset = Math.max(0, hand.pressOffset - dt * 4.5);
+    hand.warmBreathCooldown = Math.max(0, hand.warmBreathCooldown - dt);
+    hand.blinkTimer -= dt;
+    if (hand.blinkTimer <= -0.14) hand.blinkTimer = 2.8 + Math.random() * 2.6;
+
+    // 冷たさと震え・冷気エフェクト
+    if (!hand.inBowl) {
+      // ボウルの外に出ていると部屋の暖かさで少しずつ温まる（モタつくとピンクに戻る）
+      let warmRate = 0.072;
+
+      // 動物が薄目を開けている間に近づきすぎると、温かい寝息が当たって急速に温まる！
+      if (sceneState === 'SLEEPING' && currentAnimal.sleepPhase === 'PEEK') {
+        const cheek = getCheekPos();
+        const dist = Math.hypot((hand.x - 30) - cheek.x, hand.y - cheek.y);
+        if (dist < 235 && hand.chill > 0.05) {
+          warmRate = 0.88;
+          if (Math.random() < dt * 16) {
+            emitWarmBreathCloud(cheek.x - 10, cheek.y + 8, hand.x, hand.y);
+          }
+          if (hand.warmBreathCooldown <= 0 && hand.chill > 0.25) {
+            sfxWarmBreath();
+            hand.warmBreathCooldown = 1.1;
+          }
+        }
+      }
+      hand.chill = Math.max(0, hand.chill - warmRate * dt);
+    }
+
+    if (hand.chill > 0.15) {
+      hand.shiverPhase += dt * (24 + hand.chill * 34);
+      // キンキンに冷えているときは手から氷の結晶と冷気がこぼれる
+      if (hand.chill > 0.52 && Math.random() < dt * (4 + hand.chill * 9)) {
+        spawnParticle({
+          kind: Math.random() < 0.55 ? 'crystal' : 'mist',
+          x: hand.x - 20 + (Math.random() - 0.5) * 85,
+          y: hand.y + (Math.random() - 0.5) * 50,
+          vx: (Math.random() - 0.5) * 24,
+          vy: 18 + Math.random() * 28,
+          g: 25,
+          size: 5 + Math.random() * 6,
+          rot: Math.random() * Math.PI,
+          vrot: (Math.random() - 0.5) * 4,
+          life: 0.65,
+          maxLife: 0.65,
+          color: '#b8f0ff'
+        });
+      }
+    }
+
+    hand.nearCheek = !hand.inBowl && isPointNearCheek(hand.x, hand.y);
+
+    // --- シーンステート更新 ---
+    currentAnimal.breathPhase += dt * 1.9;
+
+    if (sceneState === 'ENTERING') {
+      stateTimer -= dt;
+      const t = 1 - Math.max(0, stateTimer / 0.85);
+      const ease = 1 - Math.pow(1 - t, 3);
+      currentAnimal.x = (BED.x - 230) + 230 * ease;
+      currentAnimal.jumpY = Math.abs(Math.sin(t * Math.PI * 3)) * 22 * (1 - t);
+      blanket.alpha = Math.max(0, (t - 0.35) / 0.65);
+      if (stateTimer <= 0) {
+        currentAnimal.x = BED.x;
+        currentAnimal.jumpY = 0;
+        blanket.alpha = 1;
+        sceneState = 'SLEEPING';
+      }
+    } else if (sceneState === 'SLEEPING') {
+      // 優しいオルゴール子守唄
+      if (audioCtx && audioCtx.state === 'running') {
+        lullabyTimer -= dt;
+        if (lullabyTimer <= 0) {
+          lullabyTimer = 1.65;
+          const note = lullabyNotes[lullabyIdx % lullabyNotes.length];
+          lullabyIdx++;
+          playTone(note, 'sine', 0.9, 0.045, null, 0);
+        }
+      }
+
+      // 眠りのシャボン泡（文字の「Zzz」の代わり）
+      if (currentAnimal.sleepPhase === 'DEEP' && Math.random() < dt * 1.1) {
+        const cheek = getCheekPos();
+        sleepBubbles.push({
+          x: cheek.x + 28,
+          y: cheek.y - 18,
+          r: 4,
+          maxR: 11 + Math.random() * 8,
+          vy: -24 - Math.random() * 10,
+          phase: Math.random() * Math.PI * 2,
+          life: 2.2
+        });
+      }
+
+      // 動物の熟睡 → 耳ピクピク予兆 → 薄目チラ見 サイクル
+      currentAnimal.phaseTimer -= dt;
+      if (currentAnimal.phaseTimer <= 0) {
+        if (currentAnimal.sleepPhase === 'DEEP') {
+          currentAnimal.sleepPhase = 'TWITCH';
+          currentAnimal.phaseTimer = 1.05;
+          sfxTwitch();
+        } else if (currentAnimal.sleepPhase === 'TWITCH') {
+          currentAnimal.sleepPhase = 'PEEK';
+          currentAnimal.phaseTimer = 1.75;
+        } else {
+          currentAnimal.sleepPhase = 'DEEP';
+          currentAnimal.phaseTimer = 4.6 + Math.random() * 1.6;
+        }
+      }
+
+      // 薄目中に自然に出る温かい吐息
+      if (currentAnimal.sleepPhase === 'PEEK' && Math.random() < dt * 4.5) {
+        const cheek = getCheekPos();
+        spawnParticle({
+          kind: 'warmPuff',
+          x: cheek.x + 18,
+          y: cheek.y + 8,
+          vx: 35 + Math.random() * 30,
+          vy: -15 - Math.random() * 20,
+          g: -15,
+          size: 13 + Math.random() * 8,
+          rot: 0,
+          vrot: 0,
+          life: 0.7,
+          maxLife: 0.7,
+          color: '#ffc48c'
+        });
+      }
+    } else if (sceneState === 'REACT_WARM') {
+      stateTimer -= dt;
+      if (stateTimer <= 0) {
+        sceneState = 'SLEEPING';
+        currentAnimal.sleepPhase = 'DEEP';
+        currentAnimal.phaseTimer = 4.5;
+        // 手を少し右へ戻してボウルを光らせる
+        if (!hand.isDragging && !hand.inBowl) {
+          hand.targetX = 760;
+          hand.targetY = 480;
+          bowlWaveAmp = 0.6;
+        }
+      }
+    } else if (sceneState === 'REACT_COLD_HIT') {
+      // ビクッ！と目を丸くして固まるヒットストップ演出
+      stateTimer -= dt;
+      currentAnimal.scaleX = 1.12;
+      currentAnimal.scaleY = 0.88;
+      if (stateTimer <= 0) {
+        sceneState = 'REACT_COLD_PANIC';
+        stateTimer = 2.35;
+        currentAnimal.panicPhase = 0;
+        currentAnimal.scaleX = 0.86;
+        currentAnimal.scaleY = 1.18;
+
+        // 毛布を空高く蹴飛ばす！
+        blanket.kicked = true;
+        blanket.vx = -190;
+        blanket.vy = -560;
+        blanket.vrot = -5.4;
+
+        // 手は邪魔にならないよう少し右へふわっと退く
+        if (!hand.isDragging) {
+          hand.nearCheek = false;
+          hand.targetX = 815;
+          hand.targetY = 455;
+        }
+        hand.chill = Math.max(0, hand.chill - 0.55);
+
+        // コレクション席の仲間たちも一緒にぴょんと跳ねて喜ぶ
+        collected.forEach(c => {
+          if (c && !c.away) c.bounce = 0.85;
+        });
+      }
+    } else if (sceneState === 'REACT_COLD_PANIC') {
+      stateTimer -= dt;
+      currentAnimal.panicPhase += dt;
+      const elapsed = 2.35 - stateTimer;
+
+      if (elapsed < 0.78) {
+        // 大ジャンプ！
+        const jt = elapsed / 0.78;
+        currentAnimal.jumpY = Math.sin(jt * Math.PI) * 265;
+        currentAnimal.rot = Math.sin(jt * Math.PI * 4) * 0.16;
+        currentAnimal.scaleX += (1 - currentAnimal.scaleX) * 8 * dt;
+        currentAnimal.scaleY += (1 - currentAnimal.scaleY) * 8 * dt;
+      } else {
+        // 着地して足をバタバタ＆左右にぴょんぴょん大騒ぎ！
+        const pt = elapsed - 0.78;
+        currentAnimal.jumpY = Math.abs(Math.sin(pt * 13)) * 52;
+        currentAnimal.x = BED.x + Math.sin(pt * 9.5) * 65;
+        currentAnimal.rot = Math.sin(pt * 18) * 0.14;
+        currentAnimal.scaleX = 1 + Math.sin(pt * 26) * 0.06;
+        currentAnimal.scaleY = 1 - Math.sin(pt * 26) * 0.06;
+      }
+
+      // 蹴飛ばされた毛布の物理運動
+      if (blanket.kicked) {
+        blanket.x += blanket.vx * dt;
+        blanket.y += blanket.vy * dt;
+        blanket.vy += 860 * dt;
+        blanket.rot += blanket.vrot * dt;
+        if (blanket.y > BED.y + 35) {
+          blanket.y = BED.y + 35;
+          blanket.vy *= -0.25;
+          blanket.vx *= 0.6;
+          blanket.vrot *= 0.5;
+        }
+      }
+
+      if (stateTimer <= 0) {
+        sceneState = 'MOVING_TO_SOFA';
+        stateTimer = 0.82;
+        currentAnimal.startX = currentAnimal.x;
+        currentAnimal.startY = currentAnimal.y - currentAnimal.jumpY;
+        currentAnimal.targetSeatIdx = currentAnimal.typeIdx;
+        sfxCollectHop();
+      }
+    } else if (sceneState === 'MOVING_TO_SOFA') {
+      stateTimer -= dt;
+      const t = 1 - Math.max(0, stateTimer / 0.82);
+      const seat = SOFA_SEATS[currentAnimal.targetSeatIdx];
+      currentAnimal.x = currentAnimal.startX + (seat.x - currentAnimal.startX) * t;
+      const baseY = currentAnimal.startY + (seat.y - currentAnimal.startY) * t;
+      const arc = Math.sin(t * Math.PI) * 150;
+      currentAnimal.y = baseY;
+      currentAnimal.jumpY = arc;
+      const sc = 1 - 0.42 * t;
+      currentAnimal.scaleX = sc;
+      currentAnimal.scaleY = sc;
+      currentAnimal.rot = (1 - t) * 0.2;
+
+      if (stateTimer <= 0) {
+        // コレクションに登録
+        const idx = currentAnimal.typeIdx;
+        const prevCrown = collected[idx] ? collected[idx].crown : 0;
+        const wasNew = !collected[idx];
+        collected[idx] = {
+          typeIdx: idx,
+          bounce: 1.0,
+          blinkTimer: 2.0 + Math.random() * 2,
+          phase: Math.random() * Math.PI * 2,
+          crown: wasNew ? 0 : Math.min(2, prevCrown + 1),
+          away: false
+        };
+
+        // 8匹全員そろった瞬間のお祝いキラキラ！
+        if (wasNew && collected.every(c => c !== null)) {
+          emitCelebrationConfetti();
+          collected.forEach(c => { if (c) c.bounce = 1.2; });
+          [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+            playTone(f, 'sine', 0.45, 0.2, null, i * 0.1);
+          });
+        }
+
+        // 次の動物へ交代
+        animalQueueIdx = (animalQueueIdx + 1) % ANIMALS.length;
+        setupAnimal(animalQueueIdx, true);
+      }
+    }
+
+    // 眠りシャボン泡の更新
+    for (let i = sleepBubbles.length - 1; i >= 0; i--) {
+      const b = sleepBubbles[i];
+      b.y += b.vy * dt;
+      b.x += Math.sin(globalTime * 2.2 + b.phase) * 14 * dt;
+      b.r = Math.min(b.maxR, b.r + dt * 8);
+      b.life -= dt;
+      if (b.life <= 0) sleepBubbles.splice(i, 1);
+    }
+
+    // 汎用エフェクトパーティクル更新
+    for (let i = fxParticles.length - 1; i >= 0; i--) {
+      const p = fxParticles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += p.g * dt;
+      p.rot += p.vrot * dt;
+      p.life -= dt;
+      if (p.life <= 0) fxParticles.splice(i, 1);
+    }
+  }
+
+  // =========================================================================
+  // 描画ヘルパー図形
+  // =========================================================================
+  function roundRectPath(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function lerpColor(hexA, hexB, t) {
+    const a = parseInt(hexA.slice(1), 16);
+    const b = parseInt(hexB.slice(1), 16);
+    const ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    const br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    const r = Math.round(ar + (br - ar) * t);
+    const g = Math.round(ag + (bg - ag) * t);
+    const bl = Math.round(ab + (bb - ab) * t);
+    return `rgb(${r},${g},${bl})`;
+  }
+
+  function drawHeartShape(x, y, size, color, alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    const s = size * 0.55;
+    ctx.moveTo(0, s * 0.9);
+    ctx.bezierCurveTo(-s * 1.4, -s * 0.1, -s * 0.7, -s * 1.3, 0, -s * 0.45);
+    ctx.bezierCurveTo(s * 0.7, -s * 1.3, s * 1.4, -s * 0.1, 0, s * 0.9);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSnowCrystal(x, y, r, rot, color, alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.8, r * 0.24);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(-r, 0);
+      ctx.lineTo(r, 0);
+      ctx.stroke();
+      ctx.rotate(Math.PI / 3);
+    }
+    ctx.restore();
+  }
+
+  function drawStarShape(x, y, r, rot, color, alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.38;
+      const a = (i * Math.PI) / 4;
+      if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 背景（暖かい部屋・窓の雪・暖炉・湯気・コレクションソファ）描画
+  // =========================================================================
+  function drawRoomBackground() {
+    // 壁紙グラデーション
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, 440);
+    wallGrad.addColorStop(0, '#f4dec1');
+    wallGrad.addColorStop(1, '#e7c69f');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, W, 435);
+
+    // 壁の優しい縦ストライプ模様
+    ctx.fillStyle = 'rgba(255, 248, 236, 0.28)';
+    for (let x = 20; x < W; x += 64) {
+      ctx.fillRect(x, 0, 26, 435);
+    }
+
+    // 腰壁のモールディングと木の床
+    ctx.fillStyle = '#8b5a3c';
+    ctx.fillRect(0, 425, W, 16);
+    const floorGrad = ctx.createLinearGradient(0, 440, 0, H);
+    floorGrad.addColorStop(0, '#b57b50');
+    floorGrad.addColorStop(1, '#935e38');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(0, 441, W, H - 441);
+
+    // フローリング板のライン
+    ctx.strokeStyle = 'rgba(90, 50, 25, 0.22)';
+    ctx.lineWidth = 2;
+    for (let y = 485; y < H; y += 56) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+
+    // --- 右奥：雪が降る大きな窓 ---
+    const wx = 740, wy = 48, ww = 340, wh = 228;
+    ctx.save();
+    roundRectPath(wx, wy, ww, wh, 12);
+    ctx.clip();
+
+    // 冬の夜空
+    const skyGrad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    skyGrad.addColorStop(0, '#1c2b4b');
+    skyGrad.addColorStop(1, '#365486');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    // 三日月
+    ctx.fillStyle = '#fff3b0';
+    ctx.beginPath();
+    ctx.arc(wx + 265, wy + 55, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#22355c';
+    ctx.beginPath();
+    ctx.arc(wx + 255, wy + 49, 19, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 雪の丘と木々
+    ctx.fillStyle = '#9cc0e7';
+    ctx.beginPath();
+    ctx.ellipse(wx + 100, wy + 225, 160, 48, 0, 0, Math.PI * 2);
+    ctx.ellipse(wx + 270, wy + 230, 140, 52, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // もみの木シルエット
+    const drawPine = (px, py, sc) => {
+      ctx.fillStyle = '#28466e';
+      for (let k = 0; k < 3; k++) {
+        ctx.beginPath();
+        ctx.moveTo(px, py - (52 - k * 14) * sc);
+        ctx.lineTo(px - (24 + k * 6) * sc, py - (18 - k * 14) * sc);
+        ctx.lineTo(px + (24 + k * 6) * sc, py - (18 - k * 14) * sc);
+        ctx.closePath();
+        ctx.fill();
+      }
+    };
+    drawPine(wx + 65, wy + 195, 0.9);
+    drawPine(wx + 125, wy + 202, 0.7);
+    drawPine(wx + 295, wy + 198, 0.85);
+
+    // 舞い落ちる雪
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    for (const s of snowFlakes) {
+      ctx.beginPath();
+      ctx.arc(wx + s.x, wy + s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 窓の格子枠と積もった雪
+    ctx.strokeStyle = '#7c4f32';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(wx + ww * 0.5, wy);
+    ctx.lineTo(wx + ww * 0.5, wy + wh);
+    ctx.moveTo(wx, wy + wh * 0.52);
+    ctx.lineTo(wx + ww, wy + wh * 0.52);
+    ctx.stroke();
+
+    // 窓下桟の雪
+    ctx.fillStyle = '#f2f9ff';
+    roundRectPath(wx + 8, wy + wh - 14, ww * 0.45, 12, 6);
+    ctx.fill();
+    roundRectPath(wx + ww * 0.53, wy + wh - 14, ww * 0.44, 12, 6);
+    ctx.fill();
+
+    // 外枠
+    ctx.strokeStyle = '#6c4228';
+    ctx.lineWidth = 12;
+    roundRectPath(wx, wy, ww, wh, 12);
+    ctx.stroke();
+
+    // 左右の暖かいカーテン
+    const drawCurtain = (cx, flip) => {
+      ctx.save();
+      ctx.translate(cx, wy - 8);
+      ctx.scale(flip, 1);
+      ctx.fillStyle = '#d45d4e';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(46, 115, 26, wh + 20);
+      ctx.lineTo(-14, wh + 20);
+      ctx.quadraticCurveTo(-8, 120, -12, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#a83f32';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      // タッセル留め具
+      ctx.fillStyle = '#f3c669';
+      roundRectPath(-14, 145, 42, 12, 6);
+      ctx.fill();
+      ctx.restore();
+    };
+    drawCurtain(wx + 4, 1);
+    drawCurtain(wx + ww - 4, -1);
+    // カーテンレール
+    ctx.fillStyle = '#5c3720';
+    roundRectPath(wx - 24, wy - 14, ww + 48, 10, 5);
+    ctx.fill();
+
+    // --- 左奥：暖かいレンガの暖炉 ---
+    const fx = 55, fy = 188, fw = 240, fh = 250;
+    // 暖炉から床へ広がるオレンジの揺らぎ光
+    const flicker = 0.92 + Math.sin(globalTime * 7.3) * 0.05 + Math.cos(globalTime * 11.1) * 0.03;
+    const glowGrad = ctx.createRadialGradient(175, 430, 15, 175, 460, 290 * flicker);
+    glowGrad.addColorStop(0, 'rgba(255, 165, 70, 0.36)');
+    glowGrad.addColorStop(1, 'rgba(255, 140, 50, 0)');
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.ellipse(185, 470, 290, 115, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 煙突壁
+    ctx.fillStyle = '#c46d52';
+    ctx.fillRect(fx + 35, 0, fw - 70, fy + 10);
+
+    // レンガ本体
+    ctx.fillStyle = '#b95c42';
+    roundRectPath(fx, fy, fw, fh, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(245, 220, 200, 0.35)';
+    ctx.lineWidth = 2;
+    for (let ry = fy + 26; ry < fy + fh; ry += 28) {
+      ctx.beginPath();
+      ctx.moveTo(fx + 6, ry);
+      ctx.lineTo(fx + fw - 6, ry);
+      ctx.stroke();
+    }
+
+    // マントルピース（木の棚）
+    ctx.fillStyle = '#6a3e25';
+    roundRectPath(fx - 16, fy - 12, fw + 32, 24, 8);
+    ctx.fill();
+
+    // 棚の上の可愛い飾り（小さな鉢植えと雪だるま置物）
+    // 鉢植え
+    ctx.fillStyle = '#d97c54';
+    roundRectPath(fx + 26, fy - 42, 30, 30, 5);
+    ctx.fill();
+    ctx.fillStyle = '#5da463';
+    ctx.beginPath();
+    ctx.arc(fx + 34, fy - 46, 12, 0, Math.PI * 2);
+    ctx.arc(fx + 48, fy - 44, 11, 0, Math.PI * 2);
+    ctx.arc(fx + 41, fy - 56, 12, 0, Math.PI * 2);
+    ctx.fill();
+    // ミニ木彫りツリー飾り
+    ctx.fillStyle = '#4e8c57';
+    ctx.beginPath();
+    ctx.moveTo(fx + 195, fy - 66);
+    ctx.lineTo(fx + 174, fy - 20);
+    ctx.lineTo(fx + 216, fy - 20);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#7c4e2d';
+    ctx.fillRect(fx + 190, fy - 20, 10, 9);
+
+    // 暖炉のアーチ開口部
+    ctx.fillStyle = '#331c16';
+    ctx.beginPath();
+    ctx.moveTo(fx + 44, fy + fh);
+    ctx.lineTo(fx + 44, fy + 125);
+    ctx.arc(fx + fw * 0.5, fy + 125, fw * 0.5 - 44, Math.PI, 0, false);
+    ctx.lineTo(fx + fw - 44, fy + fh);
+    ctx.closePath();
+    ctx.fill();
+
+    // 薪
+    ctx.fillStyle = '#6b3e24';
+    roundRectPath(132, 404, 88, 18, 8);
+    ctx.fill();
+    ctx.fillStyle = '#542f1a';
+    roundRectPath(142, 396, 68, 16, 8);
+    ctx.fill();
+
+    // 揺れる炎（3層）
+    const drawFlame = (ox, w, h, col, spd, ph) => {
+      const sway = Math.sin(globalTime * spd + ph) * 9;
+      const stretch = 1 + Math.sin(globalTime * (spd * 1.3) + ph) * 0.1;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(175 + ox - w, 404);
+      ctx.quadraticCurveTo(175 + ox - w * 0.8, 404 - h * 0.55, 175 + ox + sway, 404 - h * stretch);
+      ctx.quadraticCurveTo(175 + ox + w * 0.8, 404 - h * 0.55, 175 + ox + w, 404);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawFlame(-16, 26, 66, '#ff6b35', 5.4, 0.2);
+    drawFlame(18,  24, 60, '#ff7b3d', 6.1, 1.9);
+    drawFlame(0,   34, 82, '#ff9f1c', 4.8, 0.8);
+    drawFlame(0,   19, 50, '#fff1a8', 6.8, 2.4);
+
+    // 火の粉
+    for (const em of embers) {
+      ctx.fillStyle = `rgba(255, 220, 120, ${Math.max(0, em.life)})`;
+      ctx.beginPath();
+      ctx.arc(em.x, em.y, em.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- サイドテーブルと湯気が揺れるマグカップ ---
+    ctx.fillStyle = 'rgba(60, 30, 10, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(318, 466, 46, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // テーブル脚と天板
+    ctx.fillStyle = '#75472a';
+    ctx.fillRect(311, 415, 14, 48);
+    ctx.beginPath();
+    ctx.ellipse(318, 462, 28, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#9c643f';
+    ctx.beginPath();
+    ctx.ellipse(318, 414, 48, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 赤いマグカップ
+    ctx.strokeStyle = '#d94e47';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(335, 398, 9, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.stroke();
+    ctx.fillStyle = '#e55952';
+    roundRectPath(302, 384, 30, 28, 6);
+    ctx.fill();
+    ctx.fillStyle = '#6b3e26';
+    ctx.beginPath();
+    ctx.ellipse(317, 387, 12, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // 揺れる湯気
+    for (const sp of steamPuffs) {
+      const a = Math.max(0, Math.min(0.42, sp.life * 0.35));
+      ctx.fillStyle = `rgba(255, 255, 255, ${a})`;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- 奥のコレクション・ロングソファ ---
+    drawCollectionSofa();
+
+    // --- 中央床の暖かい三つ編みラグマット ---
+    ctx.save();
+    ctx.translate(BED.x + 15, BED.y + 42);
+    const rugColors = ['#c96a54', '#e8b478', '#f6e4c8', '#8fb399', '#f5dec0'];
+    const radii = [[350, 148], [322, 134], [285, 117], [240, 97], [195, 78]];
+    radii.forEach(([rx, ry], idx) => {
+      ctx.fillStyle = rugColors[idx];
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function drawCollectionSofa() {
+    const sx = 392, sy = 252, sw = 716, sh = 178;
+    // ソファ影
+    ctx.fillStyle = 'rgba(55, 30, 15, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(sx + sw * 0.5, sy + sh + 12, sw * 0.49, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 背もたれ
+    ctx.fillStyle = '#7b9c73';
+    roundRectPath(sx + 16, sy, sw - 32, 118, 36);
+    ctx.fill();
+    ctx.strokeStyle = '#5e7c57';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // くるみボタン飾り
+    ctx.fillStyle = '#597852';
+    for (let i = 0; i < 8; i++) {
+      ctx.beginPath();
+      ctx.arc(448 + i * 84, sy + 42, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 座面クッション（8席分がふんわり分かるステッチ）
+    ctx.fillStyle = '#93b488';
+    roundRectPath(sx + 14, sy + 92, sw - 28, 66, 22);
+    ctx.fill();
+    ctx.strokeStyle = '#6c8d63';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // ひじ掛け左右
+    ctx.fillStyle = '#6f9067';
+    roundRectPath(sx - 4, sy + 56, 36, 102, 18);
+    ctx.fill();
+    roundRectPath(sx + sw - 32, sy + 56, 36, 102, 18);
+    ctx.fill();
+
+    // 木製ソファ脚
+    ctx.fillStyle = '#683f25';
+    ctx.fillRect(sx + 22, sy + 154, 16, 22);
+    ctx.fillRect(sx + sw - 38, sy + 154, 16, 22);
+
+    // 集まった動物たちを描画！
+    for (let i = 0; i < SOFA_SEATS.length; i++) {
+      const seat = SOFA_SEATS[i];
+      const item = collected[i];
+      if (!item || item.away) {
+        // 空席には小さな丸クッション
+        ctx.fillStyle = 'rgba(255, 245, 225, 0.45)';
+        ctx.beginPath();
+        ctx.ellipse(seat.x, seat.y + 34, 24, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
+      const sway = Math.sin(globalTime * 2.6 + item.phase) * 0.06;
+      const hopY = Math.sin(item.bounce * Math.PI) * 26;
+      const isBlink = item.blinkTimer < 0;
+      drawSittingAnimal(seat.x, seat.y + 18 - hopY, 0.56, sway, item.typeIdx, isBlink, item.crown);
+    }
+  }
+
+  // =========================================================================
+  // 動物キャラクター描画（汎用パーツ＆ポーズ別レンダラー）
+  // =========================================================================
+  function drawAnimalHead(spec, mood, earTwitch, crownLevel = 0) {
+    // mood: 'DEEP' | 'TWITCH' | 'PEEK' | 'COZY' | 'SHOCK' | 'HAPPY' | 'BLINK'
+    const id = spec.id;
+
+    // --- 耳（頭の後ろ側） ---
+    ctx.save();
+    if (id === 'cat' || id === 'fox' || id === 'dog') {
+      const earH = id === 'fox' ? 46 : 36;
+      for (const s of [-1, 1]) {
+        ctx.save();
+        ctx.translate(s * 34, -36);
+        ctx.rotate(s * 0.28 + (s === 1 ? earTwitch : -earTwitch * 0.6));
+        ctx.fillStyle = spec.body;
+        ctx.beginPath();
+        ctx.moveTo(-18, 8);
+        ctx.lineTo(0, -earH);
+        ctx.lineTo(18, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = spec.earIn;
+        ctx.beginPath();
+        ctx.moveTo(-10, 5);
+        ctx.lineTo(0, -earH + 11);
+        ctx.lineTo(10, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (id === 'rabbit') {
+      for (const s of [-1, 1]) {
+        ctx.save();
+        ctx.translate(s * 22, -44);
+        const baseAng = (mood === 'SHOCK' || mood === 'HAPPY') ? s * 0.14 : s * 0.42;
+        ctx.rotate(baseAng + (s === 1 ? earTwitch * 1.4 : -earTwitch));
+        ctx.fillStyle = spec.body;
+        ctx.beginPath();
+        ctx.ellipse(0, -34, 15, 42, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#e5dcd5';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = spec.earIn;
+        ctx.beginPath();
+        ctx.ellipse(0, -32, 8, 30, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    } else if (id === 'panda' || id === 'bear' || id === 'hamster') {
+      const er = id === 'hamster' ? 16 : 21;
+      for (const s of [-1, 1]) {
+        ctx.save();
+        ctx.translate(s * 40, -38);
+        ctx.rotate(s * earTwitch);
+        ctx.fillStyle = id === 'panda' ? spec.sub : spec.body;
+        ctx.beginPath();
+        ctx.arc(0, 0, er, 0, Math.PI * 2);
+        ctx.fill();
+        if (id !== 'panda') {
+          ctx.fillStyle = spec.earIn;
+          ctx.beginPath();
+          ctx.arc(0, 0, er * 0.56, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+    ctx.restore();
+
+    // --- 顔の輪郭 ---
+    ctx.fillStyle = spec.body;
+    ctx.beginPath();
+    if (id === 'hamster') {
+      // ハムスターはほっぺ袋がぷっくり大きい
+      ctx.ellipse(0, -4, 56, 48, 0, 0, Math.PI * 2);
+      ctx.ellipse(-34, 12, 28, 24, 0, 0, Math.PI * 2);
+      ctx.ellipse(34, 12, 28, 24, 0, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(0, 0, 56, 50, 0, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
+    // --- 動物ごとの顔模様 ---
+    if (id === 'cat' && spec.stripe) {
+      ctx.fillStyle = spec.stripe;
+      for (let i = -1; i <= 1; i++) {
+        roundRectPath(i * 11 - 4, -48, 8, 17, 4);
+        ctx.fill();
+      }
+    } else if (id === 'dog') {
+      // 柴犬の白い顔下部と麻呂眉
+      ctx.fillStyle = spec.sub;
+      ctx.beginPath();
+      ctx.ellipse(0, 16, 46, 30, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(-18, -22, 7, 4.5, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(18, -22, 7, 4.5, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'fox') {
+      ctx.fillStyle = spec.sub;
+      ctx.beginPath();
+      ctx.ellipse(-28, 16, 28, 22, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(28, 16, 28, 22, -0.2, 0, Math.PI * 2);
+      ctx.ellipse(0, 20, 26, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'penguin') {
+      ctx.fillStyle = spec.sub;
+      ctx.beginPath();
+      ctx.arc(-16, 4, 24, 0, Math.PI * 2);
+      ctx.arc(16, 4, 24, 0, Math.PI * 2);
+      ctx.ellipse(0, 14, 38, 28, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'bear') {
+      ctx.fillStyle = spec.sub;
+      ctx.beginPath();
+      ctx.ellipse(0, 13, 24, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'hamster') {
+      ctx.fillStyle = spec.sub;
+      ctx.beginPath();
+      ctx.ellipse(0, 18, 42, 26, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'panda') {
+      ctx.fillStyle = spec.sub;
+      ctx.beginPath();
+      ctx.ellipse(-22, -4, 16, 13, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(22, -4, 16, 13, 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- ぷっくりピンクのほっぺ ---
+    const cheekAlpha = mood === 'COZY' ? 0.72 : 0.45;
+    ctx.fillStyle = `rgba(255, 130, 145, ${cheekAlpha})`;
+    ctx.beginPath();
+    ctx.ellipse(-34, 12, 13, 9, 0, 0, Math.PI * 2);
+    ctx.ellipse(34, 12, 14, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // --- 目 ---
+    const eyeCol = id === 'panda' ? '#ffffff' : '#2e221d';
+    ctx.strokeStyle = eyeCol;
+    ctx.fillStyle = eyeCol;
+    ctx.lineWidth = 3.4;
+    ctx.lineCap = 'round';
+
+    for (const s of [-1, 1]) {
+      const ex = s * 21;
+      const ey = -4;
+      if (mood === 'DEEP' || mood === 'TWITCH' || mood === 'BLINK') {
+        // スヤスヤ閉じ目
+        ctx.beginPath();
+        ctx.arc(ex, ey - 2, 8.5, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+      } else if (mood === 'COZY' || mood === 'HAPPY') {
+        // にっこり笑顔目 (^ ^)
+        ctx.beginPath();
+        ctx.arc(ex, ey + 4, 8.5, 1.15 * Math.PI, 1.85 * Math.PI);
+        ctx.stroke();
+      } else if (mood === 'PEEK') {
+        // 薄目チラ見！
+        ctx.fillStyle = '#fffdf8';
+        ctx.beginPath();
+        ctx.ellipse(ex, ey + 1, 8.5, 5.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2e221d';
+        ctx.beginPath();
+        ctx.arc(ex + 2.5, ey + 1, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        // 半分に降りたまぶた
+        ctx.fillStyle = id === 'panda' ? spec.sub : spec.body;
+        ctx.fillRect(ex - 10, ey - 7, 20, 7);
+        ctx.strokeStyle = eyeCol;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(ex - 9, ey);
+        ctx.lineTo(ex + 9, ey);
+        ctx.stroke();
+      } else if (mood === 'SHOCK') {
+        // ビックリまん丸目！！
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 11.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#2e221d';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.fillStyle = '#1e1612';
+        ctx.beginPath();
+        ctx.arc(ex + 1, ey, 4.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // --- 鼻・くちばし・口 ---
+    if (id === 'penguin') {
+      ctx.fillStyle = spec.nose;
+      ctx.beginPath();
+      if (mood === 'SHOCK') {
+        ctx.ellipse(0, 10, 10, 12, 0, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(0, 8, 11, 7, 0, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    } else {
+      ctx.fillStyle = spec.nose;
+      ctx.beginPath();
+      ctx.ellipse(0, 6, 6.5, 4.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#4a3228';
+      ctx.lineWidth = 2.6;
+      if (mood === 'SHOCK') {
+        ctx.fillStyle = '#d95f69';
+        ctx.beginPath();
+        ctx.ellipse(0, 19, 8.5, 10.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (mood === 'COZY' || mood === 'HAPPY') {
+        ctx.beginPath();
+        ctx.arc(-5, 13, 5, 0, Math.PI * 0.9);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(5, 13, 5, Math.PI * 0.1, Math.PI);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 15, 4.5, 0.1 * Math.PI, 0.9 * Math.PI);
+        ctx.stroke();
+      }
+    }
+
+    // ねこのヒゲ
+    if (id === 'cat') {
+      ctx.strokeStyle = 'rgba(90, 60, 40, 0.55)';
+      ctx.lineWidth = 2;
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(s * 36, 7); ctx.lineTo(s * 54, 4);
+        ctx.moveTo(s * 36, 13); ctx.lineTo(s * 54, 15);
+        ctx.stroke();
+      }
+    }
+
+    // 2周目以降のおまけ王冠・お花飾り
+    if (crownLevel > 0) {
+      ctx.save();
+      ctx.translate(0, -52);
+      ctx.fillStyle = crownLevel >= 2 ? '#ffd166' : '#ff9ebb';
+      ctx.beginPath();
+      ctx.moveTo(-14, 6);
+      ctx.lineTo(-16, -8);
+      ctx.lineTo(-6, -1);
+      ctx.lineTo(0, -12);
+      ctx.lineTo(6, -1);
+      ctx.lineTo(16, -8);
+      ctx.lineTo(14, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // ソファにちょこんと座っている動物を描画
+  function drawSittingAnimal(x, y, scale, rot, typeIdx, isBlink, crown) {
+    const spec = ANIMALS[typeIdx];
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+
+    // 胴体
+    ctx.fillStyle = spec.id === 'panda' ? spec.sub : spec.body;
+    ctx.beginPath();
+    ctx.ellipse(0, 42, 42, 38, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // お腹の模様
+    if (['panda', 'penguin', 'bear', 'dog', 'hamster', 'fox'].includes(spec.id)) {
+      ctx.fillStyle = spec.id === 'panda' ? spec.body : spec.sub;
+      ctx.beginPath();
+      ctx.ellipse(0, 45, 28, 26, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // ちょこんと出た足と手
+    ctx.fillStyle = spec.id === 'panda' ? spec.sub : spec.body;
+    ctx.beginPath();
+    ctx.ellipse(-24, 72, 14, 10, 0.2, 0, Math.PI * 2);
+    ctx.ellipse(24, 72, 14, 10, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(-34, 38, 12, 10, 0.4, 0, Math.PI * 2);
+    ctx.ellipse(34, 38, 12, 10, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 頭
+    drawAnimalHead(spec, isBlink ? 'BLINK' : 'HAPPY', 0, crown);
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 中央ベッド・うたた寝動物・パッチワーク毛布の描画
+  // =========================================================================
+  function drawBedAndAnimal() {
+    const spec = ANIMALS[currentAnimal.typeIdx];
+    const breath = Math.sin(currentAnimal.breathPhase);
+
+    // --- ふかふか敷き布団クッション ---
+    ctx.save();
+    ctx.translate(BED.x, BED.y);
+    ctx.fillStyle = 'rgba(70, 35, 15, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(0, 26, 225, 76, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#fff5e4';
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 212, 70, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#e2cbb0';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // 右側のふわふわ枕（頭が乗る場所）
+    ctx.fillStyle = '#ffffff';
+    ctx.save();
+    ctx.translate(82, -16);
+    ctx.rotate(0.14);
+    roundRectPath(-58, -34, 116, 68, 26);
+    ctx.fill();
+    ctx.strokeStyle = '#e6d8c8';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+    ctx.restore();
+
+    // --- 動物の描画 ---
+    const isStandingJump = (sceneState === 'REACT_COLD_PANIC' || sceneState === 'MOVING_TO_SOFA');
+    const ax = currentAnimal.x;
+    const ay = currentAnimal.y - currentAnimal.jumpY;
+
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(currentAnimal.rot);
+    ctx.scale(currentAnimal.scaleX, currentAnimal.scaleY);
+
+    if (isStandingJump) {
+      // 飛び上がって大騒ぎしているポーズ！
+      const flap = Math.sin(currentAnimal.panicPhase * 34);
+
+      // しっぽ（ねこはボワッと太くなる！）
+      if (spec.id === 'cat') {
+        ctx.strokeStyle = spec.body;
+        ctx.lineWidth = 24;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(30, 36);
+        ctx.quadraticCurveTo(82, 10, 74, -34);
+        ctx.stroke();
+      } else if (spec.id === 'fox') {
+        ctx.fillStyle = spec.body;
+        ctx.beginPath();
+        ctx.ellipse(58, 26, 34, 18, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(82, 15, 13, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (spec.id === 'dog') {
+        ctx.strokeStyle = spec.body;
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(46, 18, 16, 0, Math.PI * 1.4);
+        ctx.stroke();
+      }
+
+      // 胴体
+      ctx.fillStyle = spec.id === 'panda' ? spec.sub : spec.body;
+      ctx.beginPath();
+      ctx.ellipse(0, 34, 52, 48, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (['panda', 'penguin', 'bear', 'dog', 'hamster', 'fox'].includes(spec.id)) {
+        ctx.fillStyle = spec.id === 'panda' ? spec.body : spec.sub;
+        ctx.beginPath();
+        ctx.ellipse(0, 38, 35, 34, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // バタバタする足
+      ctx.fillStyle = spec.id === 'panda' ? spec.sub : spec.body;
+      ctx.save();
+      ctx.translate(-26, 76);
+      ctx.rotate(flap * 0.45);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 17, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(26, 76);
+      ctx.rotate(-flap * 0.45);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 17, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 頭（びっくり顔 → ソファ移動中はにっこり顔）
+      ctx.save();
+      ctx.translate(0, -24);
+      const jumpMood = sceneState === 'MOVING_TO_SOFA' ? 'HAPPY' : 'SHOCK';
+      drawAnimalHead(spec, jumpMood, flap * 0.15, currentAnimal.crownLevel);
+      ctx.restore();
+
+      // ほっぺを押さえるorバンザイバタバタする両手！
+      ctx.fillStyle = spec.id === 'panda' ? spec.sub : spec.body;
+      for (const s of [-1, 1]) {
+        ctx.save();
+        ctx.translate(s * 48, -6 + flap * s * 10);
+        ctx.rotate(s * (-0.5 + flap * 0.35));
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 18, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    } else {
+      // 横になってぬくぬく寝ているポーズ（頭が右側＝枕の上、ほっぺと首筋が見える）
+      const breathLift = breath * 4.5;
+      const cozySway = sceneState === 'REACT_WARM' ? Math.sin(globalTime * 8) * 4 : 0;
+
+      // 毛布から少し見えるしっぽ（左側）
+      if (spec.id === 'cat') {
+        ctx.strokeStyle = spec.body;
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-115, 16);
+        ctx.quadraticCurveTo(-165, 5 + breath * 8, -152, -20);
+        ctx.stroke();
+      } else if (spec.id === 'rabbit') {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-125, 12, 16, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (spec.id === 'fox') {
+        ctx.fillStyle = spec.body;
+        ctx.beginPath();
+        ctx.ellipse(-135, 14, 34, 17, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-162, 8, 12, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 横向きの丸まった体と首筋
+      ctx.fillStyle = spec.id === 'panda' ? spec.sub : spec.body;
+      ctx.beginPath();
+      ctx.ellipse(-28, 12 - breathLift * 0.5, 92, 52 + breathLift * 0.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 首筋（冷たい手を当てるスイートスポットの一部！）
+      ctx.fillStyle = spec.body;
+      ctx.beginPath();
+      ctx.ellipse(42, -4 + cozySway * 0.4, 36, 32, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 表情と耳ピクピク量の決定
+      let mood = currentAnimal.sleepPhase;
+      let twitch = 0;
+      if (sceneState === 'REACT_WARM') {
+        mood = 'COZY';
+      } else if (sceneState === 'REACT_COLD_HIT') {
+        mood = 'SHOCK';
+      } else if (currentAnimal.sleepPhase === 'TWITCH') {
+        twitch = Math.sin(globalTime * 34) * 0.18;
+      }
+
+      // 枕の上の頭（少し斜めに傾いてぷっくりほっぺが上〜手前に見える）
+      ctx.save();
+      ctx.translate(80, -18 + cozySway);
+      ctx.rotate(0.14);
+      drawAnimalHead(spec, mood, twitch, currentAnimal.crownLevel);
+
+      // 熟睡中のぷくぷく鼻ちょうちん！
+      if (sceneState === 'SLEEPING' && currentAnimal.sleepPhase === 'DEEP') {
+        const bSize = 14 + (breath + 1) * 7.5;
+        ctx.save();
+        ctx.translate(14, 10);
+        ctx.fillStyle = 'rgba(205, 240, 255, 0.45)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(bSize * 0.7, -bSize * 0.2, bSize, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.arc(bSize * 0.4, -bSize * 0.55, bSize * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+
+      // 顔のそばにちょこんと添えた前足
+      ctx.fillStyle = spec.id === 'panda' ? spec.sub : spec.body;
+      ctx.beginPath();
+      ctx.ellipse(56, 22 + cozySway * 0.5, 18, 12, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // --- パッチワークの暖かい毛布（寝息で上下・飛び上がり時は宙を舞う！） ---
+    if (blanket.alpha > 0.01) {
+      const breathOffset = (!blanket.kicked && sceneState !== 'REACT_COLD_HIT') ? breath * 5.5 : 0;
+      ctx.save();
+      ctx.globalAlpha = blanket.alpha;
+      ctx.translate(blanket.x, blanket.y - breathOffset * 0.5);
+      ctx.rotate(blanket.rot);
+
+      const bw = 220, bh = 128 + breathOffset;
+      ctx.save();
+      // 毛布の丸みのあるドーム形状でクリップしてパッチワーク柄を描く
+      ctx.beginPath();
+      ctx.moveTo(-bw * 0.52, bh * 0.36);
+      ctx.quadraticCurveTo(-bw * 0.56, -bh * 0.56, 0, -bh * 0.54);
+      ctx.quadraticCurveTo(bw * 0.44, -bh * 0.5, bw * 0.42, bh * 0.34);
+      ctx.quadraticCurveTo(0, bh * 0.48, -bw * 0.52, bh * 0.36);
+      ctx.closePath();
+      ctx.clip();
+
+      const patchCols = [
+        ['#e76f51', '#f4a261', '#e9c46a', '#8ab17d'],
+        ['#f4a261', '#e9c46a', '#e76f51', '#f4a261'],
+        ['#8ab17d', '#e76f51', '#f4a261', '#e9c46a']
+      ];
+      const pw = 62, ph = 48;
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 4; c++) {
+          ctx.fillStyle = patchCols[r][c];
+          ctx.fillRect(-124 + c * pw, -72 + r * ph, pw + 1, ph + 1);
+        }
+      }
+      // 縫い目ステッチ
+      ctx.strokeStyle = 'rgba(255, 245, 225, 0.55)';
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 2;
+      for (let c = 1; c < 4; c++) {
+        ctx.beginPath();
+        ctx.moveTo(-124 + c * pw, -75);
+        ctx.lineTo(-124 + c * pw, 75);
+        ctx.stroke();
+      }
+      for (let r = 1; r < 3; r++) {
+        ctx.beginPath();
+        ctx.moveTo(-125, -72 + r * ph);
+        ctx.lineTo(125, -72 + r * ph);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // 右端（首元の白いふわふわボア襟）
+      ctx.strokeStyle = '#fff9ef';
+      ctx.lineWidth = 15;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bw * 0.27, -bh * 0.43);
+      ctx.quadraticCurveTo(bw * 0.45, -bh * 0.04, bw * 0.36, bh * 0.33);
+      ctx.stroke();
+
+      // 毛布の輪郭線
+      ctx.strokeStyle = '#9e4733';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(-bw * 0.52, bh * 0.36);
+      ctx.quadraticCurveTo(-bw * 0.56, -bh * 0.56, 0, -bh * 0.54);
+      ctx.quadraticCurveTo(bw * 0.44, -bh * 0.5, bw * 0.42, bh * 0.34);
+      ctx.quadraticCurveTo(0, bh * 0.48, -bw * 0.52, bh * 0.36);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 眠りシャボン泡の描画
+    for (const b of sleepBubbles) {
+      const a = Math.min(0.65, b.life * 0.4);
+      ctx.fillStyle = `rgba(255, 255, 255, ${a * 0.35})`;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${a})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // --- 手がほっぺ・首筋に近づいたときの非言語ターゲットリング（ここをタップで押し当て！） ---
+    if (hand.nearCheek && sceneState === 'SLEEPING') {
+      const cheek = getCheekPos();
+      const pulse = 0.5 + 0.5 * Math.sin(globalTime * 7);
+      const ringCol = hand.chill >= 0.52 ? 'rgba(130, 230, 255,' : 'rgba(255, 175, 165,';
+      ctx.save();
+      ctx.strokeStyle = `${ringCol} ${0.55 + pulse * 0.35})`;
+      ctx.lineWidth = 4;
+      ctx.setLineDash([8, 7]);
+      ctx.beginPath();
+      ctx.arc(cheek.x, cheek.y, 34 + pulse * 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = `${ringCol} 0.20)`;
+      ctx.beginPath();
+      ctx.arc(cheek.x, cheek.y, 30 + pulse * 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 氷水ボウル（背面 → 水中の手 → 水面＆手前の氷 → ガラス前面）描画
+  // =========================================================================
+  function drawIceCube(x, y, size, rot, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.fillStyle = '#e7f9ff';
+    roundRectPath(-size * 0.5, -size * 0.5, size, size, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#9adcf7';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    // 氷のツヤ
+    ctx.fillStyle = '#ffffff';
+    roundRectPath(-size * 0.34, -size * 0.34, size * 0.42, size * 0.18, 4);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawIceBowlBack() {
+    const bx = BOWL.x, by = BOWL.y;
+
+    // 防水木製コースター台と影
+    ctx.fillStyle = 'rgba(55, 28, 12, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(bx, by + 64, 134, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#7e4e2e';
+    ctx.beginPath();
+    ctx.ellipse(bx, by + 56, 122, 28, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ガラスボウル背面
+    ctx.fillStyle = 'rgba(200, 240, 255, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(bx, by - 16, BOWL.rx, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 奥側の水と奥のアイスキューブ
+    ctx.fillStyle = 'rgba(88, 196, 246, 0.52)';
+    ctx.beginPath();
+    ctx.ellipse(bx, by - 6, BOWL.rx - 10, 28, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (const c of iceCubes) {
+      if (!c.back) continue;
+      const bob = Math.sin(globalTime * 2.4 + c.bob) * 4 + c.yOff;
+      drawIceCube(bx + c.ox, by + c.oy + bob, c.size, c.rot + Math.sin(globalTime + c.bob) * 0.08, 0.88);
+    }
+  }
+
+  function drawIceBowlFront() {
+    const bx = BOWL.x, by = BOWL.y;
+
+    // 手前のアイスキューブ
+    for (const c of iceCubes) {
+      if (c.back) continue;
+      const bob = Math.sin(globalTime * 2.7 + c.bob) * 4.5 + c.yOff;
+      drawIceCube(bx + c.ox, by + c.oy + bob, c.size, c.rot + Math.cos(globalTime + c.bob) * 0.09, 0.92);
+    }
+
+    // ガラスボウル内の透き通った水（ゆらゆら波立つ水面）
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(bx - BOWL.rx, by - 16);
+    ctx.bezierCurveTo(bx - BOWL.rx + 8, by + 76, bx + BOWL.rx - 8, by + 76, bx + BOWL.rx, by - 16);
+    ctx.closePath();
+    ctx.clip();
+
+    const waterGrad = ctx.createLinearGradient(bx, by - 18, bx, by + 65);
+    waterGrad.addColorStop(0, 'rgba(130, 222, 255, 0.52)');
+    waterGrad.addColorStop(1, 'rgba(48, 152, 222, 0.66)');
+    ctx.fillStyle = waterGrad;
+    ctx.beginPath();
+    ctx.moveTo(bx - BOWL.rx - 10, by + 80);
+    for (let x = -BOWL.rx - 10; x <= BOWL.rx + 10; x += 12) {
+      const wave = Math.sin(x * 0.06 + globalTime * 5.5) * (3 + bowlWaveAmp * 7);
+      ctx.lineTo(bx + x, by - 4 + wave);
+    }
+    ctx.lineTo(bx + BOWL.rx + 10, by + 80);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // ガラスボウルの前面ボディとハイライト
+    const glassGrad = ctx.createLinearGradient(bx - BOWL.rx, by, bx + BOWL.rx, by);
+    glassGrad.addColorStop(0, 'rgba(255, 255, 255, 0.34)');
+    glassGrad.addColorStop(0.5, 'rgba(210, 245, 255, 0.12)');
+    glassGrad.addColorStop(1, 'rgba(255, 255, 255, 0.28)');
+    ctx.fillStyle = glassGrad;
+    ctx.beginPath();
+    ctx.moveTo(bx - BOWL.rx, by - 16);
+    ctx.bezierCurveTo(bx - BOWL.rx + 8, by + 78, bx + BOWL.rx - 8, by + 78, bx + BOWL.rx, by - 16);
+    ctx.ellipse(bx, by - 16, BOWL.rx, 34, 0, 0, Math.PI, false);
+    ctx.closePath();
+    ctx.fill();
+
+    // ボウルの縁リング
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.ellipse(bx, by - 16, BOWL.rx, 34, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(155, 218, 245, 0.7)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(bx - BOWL.rx, by - 16);
+    ctx.bezierCurveTo(bx - BOWL.rx + 8, by + 78, bx + BOWL.rx - 8, by + 78, bx + BOWL.rx, by - 16);
+    ctx.stroke();
+
+    // ガラス表面のツヤ反射カーブ
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(bx - 42, by + 12, 46, Math.PI * 0.65, Math.PI * 0.92);
+    ctx.stroke();
+  }
+
+  // =========================================================================
+  // プレイヤーの大きな手キャラクター描画（温度による色・震え・霜表現）
+  // =========================================================================
+  function drawPlayerHand() {
+    const c = hand.chill;
+    // 色補間: 0.0(ぽかぽかピンク) → 0.5(ひんやり水色) → 1.0(キンキン氷クリスタルブルー)
+    let fillCol, strokeCol, cheekCol;
+    if (c < 0.5) {
+      const t = c / 0.5;
+      fillCol   = lerpColor('#ffb7a5', '#90d8ff', t);
+      strokeCol = lerpColor('#d17b69', '#4f97c4', t);
+      cheekCol  = lerpColor('#ff8282', '#70b8ff', t);
+    } else {
+      const t = (c - 0.5) / 0.5;
+      fillCol   = lerpColor('#90d8ff', '#52c4ff', t);
+      strokeCol = lerpColor('#4f97c4', '#2774ad', t);
+      cheekCol  = lerpColor('#70b8ff', '#ffffff', t);
+    }
+
+    // 震えオフセット（冷たいほどブルブル震える！）
+    const shiverAmp = c > 0.15 ? (c - 0.15) * 4.8 : 0;
+    const sx = Math.sin(hand.shiverPhase) * shiverAmp;
+    const sy = Math.cos(hand.shiverPhase * 1.35) * shiverAmp * 0.8;
+
+    // ほっぺ待機時の「ちょんっ、ちょんっ」と押し当てたそうな揺れ
+    const hoverNudge = (hand.nearCheek && !hand.isDragging && sceneState === 'SLEEPING')
+      ? Math.sin(globalTime * 7) * 6
+      : 0;
+    const pressX = -hand.pressOffset * 26 - hoverNudge;
+    const pressY = hand.tapBounce * 12;
+
+    const hx = hand.x + sx + pressX;
+    const hy = hand.y + sy + pressY;
+    const bounceScale = 1 + hand.tapBounce * 0.08 + (hand.isDragging ? 0.05 : 0);
+
+    ctx.save();
+    ctx.translate(hx, hy);
+    ctx.rotate(hand.rot);
+    ctx.scale(bounceScale, 2 - bounceScale * 0.96 + (hand.isDragging ? 0.05 : 0));
+
+    // キンキン冷気オーラ
+    if (c > 0.48) {
+      const auraA = (c - 0.48) * 0.55;
+      const aura = ctx.createRadialGradient(-10, 0, 15, -10, 0, 86);
+      aura.addColorStop(0, `rgba(165, 240, 255, ${auraA})`);
+      aura.addColorStop(1, 'rgba(165, 240, 255, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(-10, 0, 86, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 影（ボウル外のみ）
+    if (!hand.inBowl) {
+      ctx.fillStyle = 'rgba(40, 20, 10, 0.18)';
+      ctx.beginPath();
+      ctx.ellipse(-6, 48, 56, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // --- ぷっくり丸い大きなおててシルエット（左向き4本指＋上向き親指） ---
+    ctx.fillStyle = fillCol;
+    ctx.strokeStyle = strokeCol;
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // 4本の丸っこい指と手のひらを一体感のある滑らかなシェイプで描く
+    const fingers = [
+      { x: -34, y: -22, len: 34, r: 12.5, ang: 0.14 },
+      { x: -42, y:  -7, len: 42, r: 13.0, ang: 0.03 },
+      { x: -40, y:   9, len: 40, r: 13.0, ang: -0.04 },
+      { x: -31, y:  24, len: 30, r: 11.5, ang: -0.14 }
+    ];
+
+    // 先に輪郭線を太めに描いてから内側を塗ることで継ぎ目のないぷっくりイラスト手にする
+    const drawHandParts = (mode) => {
+      // 手首袖口側＋丸い手のひら
+      ctx.beginPath();
+      ctx.ellipse(8, 2, 42, 37, 0, 0, Math.PI * 2);
+      if (mode === 'stroke') ctx.stroke(); else ctx.fill();
+
+      // 親指（上側）
+      ctx.save();
+      ctx.translate(4, -28);
+      ctx.rotate(-0.62);
+      roundRectPath(-24, -12, 36, 24, 12);
+      if (mode === 'stroke') ctx.stroke(); else ctx.fill();
+      ctx.restore();
+
+      // 4本指
+      for (const f of fingers) {
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.rotate(f.ang);
+        roundRectPath(-f.len, -f.r, f.len + 18, f.r * 2, f.r);
+        if (mode === 'stroke') ctx.stroke(); else ctx.fill();
+        ctx.restore();
+      }
+    };
+
+    ctx.lineWidth = 8;
+    drawHandParts('stroke');
+    drawHandParts('fill');
+
+    // キンキン時の白い霜ハイライト（指先が白く凍える演出）
+    if (c > 0.55) {
+      const frostA = (c - 0.55) / 0.45;
+      ctx.fillStyle = `rgba(235, 252, 255, ${frostA * 0.72})`;
+      for (const f of fingers) {
+        ctx.save();
+        ctx.translate(f.x, f.y);
+        ctx.rotate(f.ang);
+        ctx.beginPath();
+        ctx.arc(-f.len + f.r, 0, f.r * 0.75, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      drawSnowCrystal(24, -14, 9, globalTime * 0.8, '#ffffff', frostA * 0.9);
+    }
+
+    // --- おててキャラクターの可愛い表情（手の甲） ---
+    ctx.fillStyle = cheekCol;
+    ctx.globalAlpha = 0.45;
+    ctx.beginPath();
+    ctx.ellipse(-2, 14, 7, 4.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(24, 14, 7, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    ctx.strokeStyle = '#2d3142';
+    ctx.fillStyle = '#2d3142';
+    ctx.lineWidth = 2.8;
+
+    if (c >= 0.72 && !hand.nearCheek) {
+      // キンキンに冷えて「＞ ＜」と震える可愛い目！
+      ctx.beginPath();
+      ctx.moveTo(-2, -4); ctx.lineTo(5, 1); ctx.lineTo(-2, 6);
+      ctx.moveTo(24, -4); ctx.lineTo(17, 1); ctx.lineTo(24, 6);
+      ctx.stroke();
+    } else if (hand.blinkTimer < 0) {
+      ctx.beginPath();
+      ctx.moveTo(-2, 2); ctx.lineTo(6, 2);
+      ctx.moveTo(16, 2); ctx.lineTo(24, 2);
+      ctx.stroke();
+    } else {
+      // つぶらな目（ほっぺに近づくとワクワク輝く）
+      ctx.beginPath();
+      ctx.arc(2, 1, 4.2, 0, Math.PI * 2);
+      ctx.arc(20, 1, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0.8, -0.5, 1.6, 0, Math.PI * 2);
+      ctx.arc(18.8, -0.5, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 小さな口（冷たいときは波線「〜」でブルブル、普段はにっこり）
+    ctx.strokeStyle = '#2d3142';
+    ctx.lineWidth = 2.4;
+    if (c >= 0.65) {
+      ctx.beginPath();
+      ctx.moveTo(6, 11);
+      ctx.quadraticCurveTo(9, 8, 11, 11);
+      ctx.quadraticCurveTo(13, 14, 16, 11);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(11, 9, 4.5, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // エフェクトパーティクル一括描画
+  // =========================================================================
+  function drawFxParticles() {
+    for (const p of fxParticles) {
+      const t = Math.max(0, p.life / p.maxLife);
+      if (p.kind === 'drop') {
+        ctx.save();
+        ctx.globalAlpha = t * 0.85;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * 0.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (p.kind === 'crystal') {
+        drawSnowCrystal(p.x, p.y, p.size, p.rot, p.color, t);
+      } else if (p.kind === 'star') {
+        drawStarShape(p.x, p.y, p.size, p.rot, p.color, t);
+      } else if (p.kind === 'heart') {
+        drawHeartShape(p.x, p.y, p.size, p.color, t);
+      } else if (p.kind === 'mist') {
+        ctx.save();
+        ctx.globalAlpha = t * 0.34;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (1.3 - t * 0.3), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (p.kind === 'warmPuff') {
+        ctx.save();
+        ctx.globalAlpha = t * 0.38;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (1.4 - t * 0.4), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  // =========================================================================
+  // メイン描画＆アニメーションループ
+  // =========================================================================
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+
+    // 1. 暖かいお部屋・窓の雪・暖炉・マグカップの湯気・コレクションソファ
+    drawRoomBackground();
+
+    // 2. 真ん中のベッド・動物・毛布
+    drawBedAndAnimal();
+
+    // 3. 氷水ボウル（手がボウルの中にあるときは水の中に描画して浸かっている立体感を出す）
+    drawIceBowlBack();
+    if (hand.inBowl) {
+      drawPlayerHand();
+    }
+    drawIceBowlFront();
+
+    // 4. パーティクル（水しぶき・冷気・ハート・温かい寝息）
+    drawFxParticles();
+
+    // 5. 手がボウルの外にあるときは最前面に描画
+    if (!hand.inBowl) {
+      drawPlayerHand();
+    }
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
