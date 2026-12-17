@@ -1,0 +1,2801 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>プレゼントを ぐるぐる ふういん</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #FFF6EA;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // 基準論理座標系 (iPad横画面 4:3〜16:9 に美しくフィット)
+  const BASE_W = 1024;
+  const BASE_H = 768;
+  let viewScale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  let dpr = 1;
+
+  function resizeCanvas() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    viewScale = Math.min(w / BASE_W, h / BASE_H);
+    offsetX = (w - BASE_W * viewScale) * 0.5;
+    offsetY = (h - BASE_H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  function screenToWorld(sx, sy) {
+    return {
+      x: (sx - offsetX) / viewScale,
+      y: (sy - offsetY) / viewScale
+    };
+  }
+
+  // =========================================================================
+  // WebAudio 優しいサウンドシンセサイザー (小さい音量・安全な波形のみ)
+  // =========================================================================
+  let audioCtx = null;
+  let masterGain = null;
+  let noiseBuffer = null;
+  let lastTapeSoundTime = 0;
+
+  function initAudio() {
+    if (audioCtx) {
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      return;
+    }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+
+      const comp = audioCtx.createDynamicsCompressor();
+      comp.threshold.value = -24;
+      comp.knee.value = 20;
+      comp.ratio.value = 8;
+      comp.connect(audioCtx.destination);
+
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.09; // 常に小さく優しい音量
+      masterGain.connect(comp);
+
+      // 柔らかいノイズバッファ (紙やテープのカサカサ音用)
+      const len = audioCtx.sampleRate * 1.0;
+      noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * 0.5;
+      }
+
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    } catch (e) {
+      audioCtx = null;
+    }
+  }
+
+  function playTone(freq, endFreq, duration, type = 'sine', vol = 0.35, delay = 0) {
+    if (!audioCtx || !masterGain) return;
+    try {
+      const t0 = audioCtx.currentTime + delay;
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t0);
+      if (endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), t0 + duration);
+      }
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.025, duration * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+      osc.connect(g);
+      g.connect(masterGain);
+      osc.start(t0);
+      osc.stop(t0 + duration + 0.02);
+    } catch (e) {}
+  }
+
+  function playSoftNoise(filterFreq, q, duration, vol = 0.25, delay = 0) {
+    if (!audioCtx || !masterGain || !noiseBuffer) return;
+    try {
+      const t0 = audioCtx.currentTime + delay;
+      const src = audioCtx.createBufferSource();
+      src.buffer = noiseBuffer;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(filterFreq, t0);
+      filter.Q.value = q;
+
+      const g = audioCtx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.03, duration * 0.3));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(masterGain);
+      src.start(t0, Math.random() * 0.4, duration + 0.02);
+    } catch (e) {}
+  }
+
+  const Sound = {
+    pick() {
+      playTone(520, 660, 0.11, 'sine', 0.28);
+    },
+    boxPack() {
+      playTone(220, 140, 0.18, 'triangle', 0.35, 0);
+      playSoftNoise(600, 1.5, 0.14, 0.22, 0.02);
+      playTone(310, 240, 0.13, 'sine', 0.28, 0.24);
+      playTone(350, 280, 0.13, 'sine', 0.28, 0.42);
+    },
+    paperWrap() {
+      playSoftNoise(1400, 1.2, 0.22, 0.3, 0);
+      playSoftNoise(1800, 1.4, 0.18, 0.25, 0.12);
+      playTone(480, 580, 0.14, 'sine', 0.22, 0.1);
+    },
+    tapePull(nowSec) {
+      if (nowSec - lastTapeSoundTime < 0.08) return;
+      lastTapeSoundTime = nowSec;
+      playSoftNoise(2100, 2.5, 0.06, 0.16, 0);
+      playTone(600 + Math.random() * 140, 640, 0.06, 'sine', 0.12, 0);
+    },
+    tapeCut() {
+      playSoftNoise(2800, 3.0, 0.07, 0.24, 0);
+      playTone(760, 520, 0.09, 'sine', 0.25, 0.01);
+    },
+    ribbonTie() {
+      playTone(587.33, 587.33, 0.16, 'sine', 0.26, 0);
+      playTone(783.99, 783.99, 0.22, 'sine', 0.26, 0.08);
+    },
+    sealedChime() {
+      const notes = [523.25, 659.25, 783.99, 987.77, 1046.5];
+      notes.forEach((n, idx) => {
+        playTone(n, n, 0.45, 'sine', 0.24, idx * 0.11);
+      });
+    },
+    heavyThud() {
+      playTone(135, 82, 0.2, 'triangle', 0.38, 0);
+      playSoftNoise(380, 1.8, 0.1, 0.18, 0);
+    },
+    miniThud() {
+      playTone(260, 190, 0.13, 'triangle', 0.26, 0);
+    },
+    toyBounce() {
+      playTone(440, 680, 0.14, 'sine', 0.26, 0);
+      playTone(680, 560, 0.12, 'sine', 0.2, 0.09);
+    },
+    chimeBell() {
+      playTone(1046.5, 1046.5, 0.35, 'sine', 0.18, 0);
+      playTone(1318.5, 1318.5, 0.4, 'sine', 0.15, 0.07);
+    },
+    rustle() {
+      playSoftNoise(1700, 1.6, 0.11, 0.16, 0);
+    },
+    storePop() {
+      playTone(420, 620, 0.16, 'sine', 0.28, 0);
+    }
+  };
+
+  // =========================================================================
+  // カラー・バリエーション定義
+  // =========================================================================
+  const BOX_STYLES = [
+    { main: '#D9A773', dark: '#C08C57', flap: '#E7BA8A', line: '#8C5F34', inner: '#9E6E42' },
+    { main: '#FFB8C6', dark: '#F297AA', flap: '#FFCDD7', line: '#C46C80', inner: '#D67D91' },
+    { main: '#A9E5D5', dark: '#84CAB8', flap: '#C4F0E4', line: '#539987', inner: '#6AB09E' },
+    { main: '#FFE394', dark: '#F0CC6E', flap: '#FFF0BE', line: '#BA963D', inner: '#CFA94E' },
+    { main: '#D5C0F7', dark: '#B79EE0', flap: '#E6D8FC', line: '#846BB0', inner: '#9A80C7' }
+  ];
+
+  const PAPER_STYLES = [
+    { base: '#FF8D8D', sub: '#FFF5F5', line: '#D46161', back: '#FFD1D1', pattern: 'dots' },
+    { base: '#8AD0FC', sub: '#FFF4A3', line: '#559BC7', back: '#CDEBFD', pattern: 'stars' },
+    { base: '#A1ECC2', sub: '#FFFFFF', line: '#63B387', back: '#D6F7E5', pattern: 'stripes' },
+    { base: '#FFEEAD', sub: '#FF9AB8', line: '#C9B368', back: '#FFF7D9', pattern: 'hearts' },
+    { base: '#DFC7FF', sub: '#FFFFFF', line: '#9E82C4', back: '#F1E6FF', pattern: 'check' }
+  ];
+
+  const TAPE_STYLES = [
+    { color: '#D49E6A', stripe: '#C48D58', border: '#A87443', pattern: 'kraft' },
+    { color: '#FF91B8', stripe: '#FFE6F0', border: '#D4688F', pattern: 'dots' },
+    { color: '#FFD766', stripe: '#FFF5CC', border: '#C9A136', pattern: 'stripes' },
+    { color: '#78CAF5', stripe: '#E1F5FE', border: '#4C9CC7', pattern: 'plain' },
+    { color: '#8FE39B', stripe: '#E6FAE9', border: '#5EB36A', pattern: 'dots' }
+  ];
+
+  const RIBBON_STYLES = [
+    { main: '#FF5E73', light: '#FF94A2', dark: '#CC3B4F' },
+    { main: '#FFC233', light: '#FFE08C', dark: '#CC9214' },
+    { main: '#579AFF', light: '#9EC4FF', dark: '#3570CC' },
+    { main: '#44D1A5', light: '#8CE8CB', dark: '#269E78' }
+  ];
+
+  const TOY_TYPES = ['bear', 'car', 'robot', 'duck', 'rocket', 'bunny'];
+
+  // =========================================================================
+  // 背景・環境オブジェクト (常に動き続ける世界)
+  // =========================================================================
+  let worldTime = 0;
+  let idleTime = 0;
+  let hasInteracted = false;
+
+  const clouds = [
+    { x: 110, y: 125, s: 0.7, speed: 6 },
+    { x: 240, y: 165, s: 0.5, speed: 4.5 }
+  ];
+
+  const dustMotes = [];
+  for (let i = 0; i < 24; i++) {
+    dustMotes.push({
+      x: 120 + Math.random() * 780,
+      y: 60 + Math.random() * 520,
+      r: 1.8 + Math.random() * 2.8,
+      phase: Math.random() * Math.PI * 2,
+      speedY: -4 - Math.random() * 6,
+      ampX: 8 + Math.random() * 14
+    });
+  }
+
+  let mobileSwingBoost = 0;
+
+  // 床に溜まり続ける痕跡（テープの端くれ、紙切れ、緩衝材、リボン端）
+  const floorScraps = [];
+  const MAX_SCRAPS = 200;
+
+  function addFloorScrap(scrap) {
+    if (floorScraps.length >= MAX_SCRAPS) {
+      floorScraps.shift();
+    }
+    floorScraps.push(scrap);
+  }
+
+  function spawnScrapsForAction(type, style, originX, originY) {
+    if (type === 'tape') {
+      const count = 2 + Math.floor(Math.random() * 2);
+      for (let i = 0; i < count; i++) {
+        const targetY = 545 + Math.random() * 195;
+        const targetX = Math.max(205, Math.min(980, originX + (Math.random() - 0.5) * 280));
+        addFloorScrap({
+          kind: 'tape',
+          x: originX + (Math.random() - 0.5) * 50,
+          y: originY + (Math.random() - 0.5) * 50,
+          tx: targetX,
+          ty: targetY,
+          fallT: 0,
+          fallDur: 0.45 + Math.random() * 0.35,
+          rot: (Math.random() - 0.5) * 2.8,
+          w: 22 + Math.random() * 16,
+          h: 13 + Math.random() * 5,
+          curl: (Math.random() - 0.5) * 6,
+          color: style.color,
+          border: style.border,
+          phase: Math.random() * Math.PI * 2,
+          nudgeVx: 0,
+          nudgeVy: 0
+        });
+      }
+    } else if (type === 'paper') {
+      const count = 3 + Math.floor(Math.random() * 2);
+      for (let i = 0; i < count; i++) {
+        const targetY = 540 + Math.random() * 195;
+        const targetX = Math.max(205, Math.min(980, originX + (Math.random() - 0.5) * 340));
+        addFloorScrap({
+          kind: 'paper',
+          x: originX + (Math.random() - 0.5) * 110,
+          y: originY + (Math.random() - 0.5) * 80,
+          tx: targetX,
+          ty: targetY,
+          fallT: 0,
+          fallDur: 0.6 + Math.random() * 0.4,
+          rot: Math.random() * Math.PI * 2,
+          size: 14 + Math.random() * 12,
+          color: style.base,
+          sub: style.sub,
+          phase: Math.random() * Math.PI * 2,
+          nudgeVx: 0,
+          nudgeVy: 0
+        });
+      }
+    } else if (type === 'box') {
+      // 箱に押し込んだ時にこぼれるパステル緩衝クッション粒
+      const pastel = ['#FFF0A8', '#FFD1DC', '#C4F2E3', '#D9ECFF'];
+      const count = 3 + Math.floor(Math.random() * 2);
+      for (let i = 0; i < count; i++) {
+        const targetY = 540 + Math.random() * 190;
+        const targetX = Math.max(205, Math.min(980, originX + (Math.random() - 0.5) * 320));
+        addFloorScrap({
+          kind: 'puff',
+          x: originX + (Math.random() - 0.5) * 90,
+          y: originY,
+          tx: targetX,
+          ty: targetY,
+          fallT: 0,
+          fallDur: 0.5 + Math.random() * 0.3,
+          rot: Math.random() * Math.PI * 2,
+          size: 7 + Math.random() * 4,
+          color: pastel[Math.floor(Math.random() * pastel.length)],
+          phase: Math.random() * Math.PI * 2,
+          nudgeVx: 0,
+          nudgeVy: 0
+        });
+      }
+    } else if (type === 'ribbon') {
+      for (let i = 0; i < 2; i++) {
+        const targetY = 545 + Math.random() * 190;
+        const targetX = Math.max(205, Math.min(980, originX + (Math.random() - 0.5) * 300));
+        addFloorScrap({
+          kind: 'ribbon',
+          x: originX + (Math.random() - 0.5) * 70,
+          y: originY + (Math.random() - 0.5) * 50,
+          tx: targetX,
+          ty: targetY,
+          fallT: 0,
+          fallDur: 0.55 + Math.random() * 0.35,
+          rot: (Math.random() - 0.5) * 3.0,
+          w: 24 + Math.random() * 10,
+          h: 11,
+          color: style.main,
+          phase: Math.random() * Math.PI * 2,
+          nudgeVx: 0,
+          nudgeVy: 0
+        });
+      }
+    }
+  }
+
+  // パーティクル（封印完了時の紙吹雪やタップ時の空気パフ）
+  const particles = [];
+
+  function spawnConfetti(cx, cy) {
+    const colors = ['#FF7A8A', '#FFD15C', '#6CD9B4', '#75B8FF', '#D19CFF'];
+    for (let i = 0; i < 38; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 120 + Math.random() * 260;
+      particles.push({
+        kind: 'confetti',
+        x: cx + Math.cos(ang) * 40,
+        y: cy + Math.sin(ang) * 40,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 140,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 8,
+        size: 8 + Math.random() * 7,
+        color: colors[i % colors.length],
+        life: 0,
+        maxLife: 1.6 + Math.random() * 0.8
+      });
+    }
+  }
+
+  function spawnTapPuff(x, y) {
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2 + Math.random() * 0.4;
+      particles.push({
+        kind: 'ringPuff',
+        x,
+        y,
+        vx: Math.cos(ang) * (55 + Math.random() * 35),
+        vy: Math.sin(ang) * (55 + Math.random() * 35),
+        size: 8 + Math.random() * 6,
+        life: 0,
+        maxLife: 0.42
+      });
+    }
+  }
+
+  // =========================================================================
+  // コレクション棚 (包んだ層の数・使った箱の記録・ミニ塊サムネイルを蓄積)
+  // =========================================================================
+  const collections = [];
+  const SHELF_RECT = { x: 16, y: 74, w: 174, h: 668 };
+
+  function getCollectionSlotRect(index, total) {
+    const cols = total <= 10 ? 2 : (total <= 21 ? 3 : 4);
+    const padX = 14;
+    const padY = 18;
+    const innerW = SHELF_RECT.w - padX * 2;
+    const cellW = innerW / cols;
+    const rowsVisible = Math.max(5, Math.ceil(Math.max(1, total) / cols));
+    const cellH = Math.min(118, (SHELF_RECT.h - padY * 2) / rowsVisible);
+    const col = index % cols;
+    const row = Math.floor(index / cols);
+    return {
+      cx: SHELF_RECT.x + padX + col * cellW + cellW * 0.5,
+      cy: SHELF_RECT.y + padY + row * cellH + cellH * 0.42,
+      cellW,
+      cellH
+    };
+  }
+
+  // =========================================================================
+  // プレゼント塊（Blob）と包み状態管理
+  // =========================================================================
+  const WORK_CX = 575;
+  const WORK_CY = 372;
+  const SEAL_RADIUS = 415; // これを超えると画面を埋め尽くす封印完了塊になる
+  const VERTEX_COUNT = 32;
+
+  let gameState = 'PLAYING'; // 'PLAYING' | 'SEALED' | 'STORING' | 'SPAWNING'
+  let toyIndexCounter = 0;
+
+  let currentToy = {
+    type: TOY_TYPES[0],
+    bounce: 0,
+    spawnT: 1
+  };
+
+  let blob = {
+    x: WORK_CX,
+    y: WORK_CY,
+    radius: 52,
+     bumps: new Array(VERTEX_COUNT).fill(1),
+    layers: [],
+    boxCount: 0,
+    wobbleT: 0,
+    wobbleAmp: 0,
+    wobbleDir: 1,
+    popScale: 1
+  };
+
+  // 箱への押し込みアニメーション
+  let boxPackAnim = null; // { t, dur, style, nextRadius, nextBumps }
+  // 包装紙の包みアニメーション
+  let paperWrapAnim = null; // { t, dur }
+
+  // 封印完了後の管理
+  let sealedTimer = 0;
+  let sealedTotalTimer = 0;
+  let storingAnim = null; // { t, dur, startX, startY, targetX, targetY, thumbCanvas, layerCount, boxCount }
+
+  // トレイの4種類の道具スロット
+  const traySlots = [
+    { kind: 'box', x: 330, y: 684, styleIdx: 0 },
+    { kind: 'paper', x: 505, y: 684, styleIdx: 0 },
+    { kind: 'tape', x: 680, y: 684, styleIdx: 0 },
+    { kind: 'ribbon', x: 855, y: 684, styleIdx: 0 }
+  ];
+  let trayHideProgress = 0; // 0: 表示, 1: 巨大塊の時に下へ隠れる
+
+  function resetBlobWithNewToy() {
+    currentToy = {
+      type: TOY_TYPES[toyIndexCounter % TOY_TYPES.length],
+      bounce: 0,
+      spawnT: 0
+    };
+    toyIndexCounter++;
+
+    blob = {
+      x: WORK_CX,
+      y: WORK_CY,
+      radius: 52,
+      bumps: new Array(VERTEX_COUNT).fill(1),
+      layers: [],
+      boxCount: 0,
+      wobbleT: 0,
+      wobbleAmp: 0,
+      wobbleDir: 1,
+      popScale: 1
+    };
+    boxPackAnim = null;
+    paperWrapAnim = null;
+    gameState = 'SPAWNING';
+  }
+
+  function getBlobCenterY() {
+    // 大きくなるほど床からせり上がり、封印時は画面ど真ん中を埋め尽くす
+    const lift = Math.max(0, (blob.radius - 130) * 0.14);
+    const sealShiftX = Math.max(0, (blob.radius - 260) / 180);
+    return {
+      x: WORK_CX - Math.min(1, sealShiftX) * 48,
+      y: WORK_CY + 24 - Math.min(46, lift)
+    };
+  }
+
+  // 形状の凹凸配列を生成（過去の層の膨らみを引き継ぎつつ新しい素材の特性を混ぜる）
+  function computeNextBumps(prevBumps, kind, angleOffset) {
+    const next = new Array(VERTEX_COUNT);
+    for (let i = 0; i < VERTEX_COUNT; i++) {
+      const theta = (i / VERTEX_COUNT) * Math.PI * 2 + angleOffset;
+      const inherited = 1 + (prevBumps[i] - 1) * 0.42;
+      if (kind === 'box') {
+        // 角丸四角形が内側からむっちり膨らんだスーパー楕円形状
+        const c = Math.abs(Math.cos(theta));
+        const s = Math.abs(Math.sin(theta));
+        const boxFactor = 1 / Math.pow(Math.pow(c, 3.2) + Math.pow(s, 3.2), 1 / 3.2);
+        // 正規化して平均約1.02にする
+        const normBox = 0.90 + (boxFactor - 1) * 0.68;
+        next[i] = inherited * 0.35 + normBox * 0.65 + (Math.random() - 0.5) * 0.025;
+      } else if (kind === 'paper') {
+        // 紙の折り目で少しクシャッとした丸多角形
+        const crinkle = Math.sin(theta * 5 + angleOffset * 3) * 0.035 +
+                        Math.cos(theta * 7 - angleOffset * 2) * 0.025;
+        next[i] = inherited * 0.65 + 0.35 * (1.0 + crinkle) + (Math.random() - 0.5) * 0.03;
+      } else {
+        // テープやリボンは少し凹凸が付く
+        const wave = Math.sin(theta * 3 + angleOffset * 4) * 0.025;
+        next[i] = inherited * 0.85 + 0.15 * (1.0 + wave) + (Math.random() - 0.5) * 0.02;
+      }
+    }
+    // 隣同士を少しスムージングして滑らかで可愛い輪郭にする
+    const smoothed = new Array(VERTEX_COUNT);
+    for (let i = 0; i < VERTEX_COUNT; i++) {
+      const prev = next[(i - 1 + VERTEX_COUNT) % VERTEX_COUNT];
+      const curr = next[i];
+      const nxt = next[(i + 1) % VERTEX_COUNT];
+      smoothed[i] = prev * 0.2 + curr * 0.6 + nxt * 0.2;
+    }
+    return smoothed;
+  }
+
+  function traceBlobPath(targetCtx, radius, bumps) {
+    const pts = [];
+    for (let i = 0; i < VERTEX_COUNT; i++) {
+      const theta = (i / VERTEX_COUNT) * Math.PI * 2;
+      const r = radius * bumps[i];
+      pts.push({ x: Math.cos(theta) * r, y: Math.sin(theta) * r });
+    }
+    targetCtx.beginPath();
+    const mid0X = (pts[VERTEX_COUNT - 1].x + pts[0].x) * 0.5;
+    const mid0Y = (pts[VERTEX_COUNT - 1].y + pts[0].y) * 0.5;
+    targetCtx.moveTo(mid0X, mid0Y);
+    for (let i = 0; i < VERTEX_COUNT; i++) {
+      const next = pts[(i + 1) % VERTEX_COUNT];
+      const midX = (pts[i].x + next.x) * 0.5;
+      const midY = (pts[i].y + next.y) * 0.5;
+      targetCtx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+    }
+    targetCtx.closePath();
+  }
+
+  function checkAndTriggerSeal() {
+    if (blob.radius >= SEAL_RADIUS || blob.layers.length >= 9) {
+      // 画面を埋め尽くすサイズまでぷっくり最終膨張
+      if (blob.radius < 445) {
+        blob.radius = 445;
+      }
+      gameState = 'SEALED';
+      sealedTimer = 0;
+      sealedTotalTimer = 0;
+      blob.wobbleT = 0.7;
+      blob.wobbleAmp = 0.06;
+      const pos = getBlobCenterY();
+      spawnConfetti(pos.x, pos.y);
+      Sound.sealedChime();
+    }
+  }
+
+  function finishPendingBoxAnimImmediately() {
+    if (!boxPackAnim) return;
+    commitBoxLayer(boxPackAnim.style, boxPackAnim.nextRadius, boxPackAnim.nextBumps, boxPackAnim.angle, boxPackAnim.peeks);
+    boxPackAnim = null;
+  }
+
+  function makePeekRemnants() {
+    // 前の層が隙間からちょろっとはみ出して見える痕跡データ
+    if (blob.layers.length === 0) return [];
+    const prev = blob.layers[blob.layers.length - 1];
+    let col = '#FFD166';
+    if (prev.kind === 'paper') col = prev.style.base;
+    else if (prev.kind === 'tape') col = prev.style.color;
+    else if (prev.kind === 'ribbon') col = prev.style.main;
+    else if (prev.kind === 'box') col = prev.style.flap;
+
+    const peeks = [];
+    const count = 2 + Math.floor(Math.random() * 2);
+    for (let i = 0; i < count; i++) {
+      peeks.push({
+        angle: Math.random() * Math.PI * 2,
+        len: 0.08 + Math.random() * 0.06,
+        width: 0.11 + Math.random() * 0.06,
+        color: col
+      });
+    }
+    return peeks;
+  }
+
+  function commitBoxLayer(style, nextRadius, nextBumps, angle, peeks) {
+    blob.radius = nextRadius;
+    blob.bumps = nextBumps;
+    blob.boxCount++;
+    blob.layers.push({
+      kind: 'box',
+      style,
+      radius: nextRadius,
+      bumps: nextBumps.slice(),
+      angle,
+      peeks
+    });
+    blob.popScale = 1.07;
+    checkAndTriggerSeal();
+  }
+
+  function applyBoxWrap(style) {
+    finishPendingBoxAnimImmediately();
+    const angle = (Math.random() - 0.5) * 0.22;
+    const nextRadius = blob.radius * 1.16 + 28;
+    const nextBumps = computeNextBumps(blob.bumps, 'box', angle);
+    const peeks = makePeekRemnants();
+    const pos = getBlobCenterY();
+    spawnScrapsForAction('box', style, pos.x, pos.y);
+    Sound.boxPack();
+
+    boxPackAnim = {
+      t: 0,
+      dur: 0.56,
+      style,
+      nextRadius,
+      nextBumps,
+      angle,
+      peeks
+    };
+  }
+
+  function applyPaperWrap(style) {
+    finishPendingBoxAnimImmediately();
+    const angle = (Math.random() - 0.5) * 0.5;
+    const nextRadius = blob.radius * 1.14 + 24;
+    const nextBumps = computeNextBumps(blob.bumps, 'paper', angle);
+    const peeks = makePeekRemnants();
+
+    blob.radius = nextRadius;
+    blob.bumps = nextBumps;
+    blob.layers.push({
+      kind: 'paper',
+      style,
+      radius: nextRadius,
+      bumps: nextBumps.slice(),
+      angle,
+      peeks
+    });
+    blob.popScale = 1.08;
+    paperWrapAnim = { t: 0, dur: 0.36 };
+
+    const pos = getBlobCenterY();
+    spawnScrapsForAction('paper', style, pos.x, pos.y);
+    Sound.paperWrap();
+    checkAndTriggerSeal();
+  }
+
+  function applyTapeWrap(style, strokesNorm, cutWorldX, cutWorldY) {
+    finishPendingBoxAnimImmediately();
+    const angle = Math.random() * Math.PI * 2;
+    const nextRadius = blob.radius * 1.11 + 21;
+    const nextBumps = computeNextBumps(blob.bumps, 'tape', angle);
+
+    // ストロークが短すぎる・少ない場合は気持ちよく十字巻きを補完
+    let finalStrokes = strokesNorm.filter(s => s.length >= 2);
+    let totalLen = 0;
+    for (const s of finalStrokes) {
+      for (let i = 1; i < s.length; i++) {
+        totalLen += Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
+      }
+    }
+    if (totalLen < 0.9) {
+      const a1 = (Math.random() - 0.5) * 0.9;
+      const a2 = a1 + 1.1 + Math.random() * 0.6;
+      finalStrokes = [
+        [
+          { x: -Math.cos(a1) * 1.15, y: -Math.sin(a1) * 1.15 },
+          { x: Math.cos(a1) * 1.15, y: Math.sin(a1) * 1.15 }
+        ],
+        [
+          { x: -Math.cos(a2) * 1.15, y: -Math.sin(a2) * 1.15 },
+          { x: Math.cos(a2) * 1.15, y: Math.sin(a2) * 1.15 }
+        ]
+      ];
+    }
+
+    blob.radius = nextRadius;
+    blob.bumps = nextBumps;
+    blob.layers.push({
+      kind: 'tape',
+      style,
+      radius: nextRadius,
+      bumps: nextBumps.slice(),
+      strokes: finalStrokes
+    });
+    blob.popScale = 1.06;
+
+    spawnScrapsForAction('tape', style, cutWorldX, cutWorldY);
+    Sound.tapeCut();
+    checkAndTriggerSeal();
+  }
+
+  function applyRibbonWrap(style, dropOffsetX, dropOffsetY) {
+    finishPendingBoxAnimImmediately();
+    const angle = (Math.random() - 0.5) * 0.65;
+    const nextRadius = blob.radius * 1.11 + 21;
+    const nextBumps = computeNextBumps(blob.bumps, 'ribbon', angle);
+
+    const bowNx = Math.max(-0.45, Math.min(0.45, dropOffsetX / Math.max(60, blob.radius)));
+    const bowNy = Math.max(-0.45, Math.min(0.45, dropOffsetY / Math.max(60, blob.radius)));
+
+    blob.radius = nextRadius;
+    blob.bumps = nextBumps;
+    blob.layers.push({
+      kind: 'ribbon',
+      style,
+      radius: nextRadius,
+      bumps: nextBumps.slice(),
+      angle,
+      bowNx,
+      bowNy
+    });
+    blob.popScale = 1.07;
+
+    const pos = getBlobCenterY();
+    spawnScrapsForAction('ribbon', style, pos.x, pos.y);
+    Sound.ribbonTie();
+    checkAndTriggerSeal();
+  }
+
+  // 完成した塊をオフスクリーンCanvasにそのまま焼き付けてコレクション保存
+  function captureBlobThumbnail() {
+    const size = 150;
+    const off = document.createElement('canvas');
+    off.width = size;
+    off.height = size;
+    const octx = off.getContext('2d');
+    const maxR = Math.max(60, blob.radius * 1.14);
+    const scale = (size * 0.43) / maxR;
+    octx.save();
+    octx.translate(size * 0.5, size * 0.52);
+    octx.scale(scale, scale);
+    drawBlobLayers(octx, blob.radius, blob.bumps, blob.layers, 0);
+    octx.restore();
+    return off;
+  }
+
+  function startStoringSealedBlob() {
+    if (gameState !== 'SEALED') return;
+    gameState = 'STORING';
+    const thumb = captureBlobThumbnail();
+    const nextIdx = collections.length;
+    const slot = getCollectionSlotRect(nextIdx, nextIdx + 1);
+    const pos = getBlobCenterY();
+    storingAnim = {
+      t: 0,
+      dur: 1.35,
+      startX: pos.x,
+      startY: pos.y,
+      targetX: slot.cx,
+      targetY: slot.cy,
+      thumbCanvas: thumb,
+      layerCount: blob.layers.length,
+      boxCount: blob.boxCount
+    };
+    Sound.pick();
+  }
+
+  // =========================================================================
+  // ドラッグ＆タッチ操作管理 (単一アクティブポインタ追跡でマルチタッチ誤動作防止)
+  // =========================================================================
+  let dragState = null;
+  /*
+    dragState = {
+      pointerId,
+      slotIndex,
+      kind: 'box' | 'paper' | 'tape' | 'ribbon',
+      style,
+      x, y,
+      tapeActive: false,
+      tapeStrokes: [ [ {x,y}, ... ] ], // 正規化座標 (blob.radius基準)
+      insideBlob: false
+    }
+  */
+
+  function getStyleForSlot(slot) {
+    if (slot.kind === 'box') return BOX_STYLES[slot.styleIdx % BOX_STYLES.length];
+    if (slot.kind === 'paper') return PAPER_STYLES[slot.styleIdx % PAPER_STYLES.length];
+    if (slot.kind === 'tape') return TAPE_STYLES[slot.styleIdx % TAPE_STYLES.length];
+    return RIBBON_STYLES[slot.styleIdx % RIBBON_STYLES.length];
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    initAudio();
+    idleTime = 0;
+
+    const pt = screenToWorld(e.clientX, e.clientY);
+
+    // すでにドラッグ中なら別指は無視
+    if (dragState !== null) return;
+
+    // 1. コレクション棚の過去塊タップ判定 (少し揺れるだけで開かない)
+    if (pt.x >= SHELF_RECT.x && pt.x <= SHELF_RECT.x + SHELF_RECT.w &&
+        pt.y >= SHELF_RECT.y && pt.y <= SHELF_RECT.y + SHELF_RECT.h) {
+      for (let i = 0; i < collections.length; i++) {
+        const slot = getCollectionSlotRect(i, collections.length);
+        const hitR = Math.min(slot.cellW, slot.cellH) * 0.45;
+        if (Math.hypot(pt.x - slot.cx, pt.y - slot.cy) <= hitR) {
+          collections[i].wobble = 1.0;
+          collections[i].wobbleDir = Math.random() < 0.5 ? -1 : 1;
+          Sound.miniThud();
+          return;
+        }
+      }
+    }
+
+    // 2. 封印完了状態：巨大塊タップで少し揺れるだけ (右端の風船タップなら即収納)
+    if (gameState === 'SEALED') {
+      // 右端の風船アイコン判定
+      const balloonBtnX = 956;
+      const balloonBtnY = 120 + Math.sin(worldTime * 2.2) * 8;
+      if (Math.hypot(pt.x - balloonBtnX, pt.y - balloonBtnY) < 58) {
+        startStoringSealedBlob();
+        return;
+      }
+
+      const pos = getBlobCenterY();
+      if (Math.hypot(pt.x - pos.x, pt.y - pos.y) <= blob.radius * 1.12) {
+        blob.wobbleT = 0.65;
+        blob.wobbleAmp = 0.032;
+        blob.wobbleDir = pt.x < pos.x ? 1 : -1;
+        spawnTapPuff(pt.x, pt.y);
+        Sound.heavyThud();
+        // 揺らして遊んでいる間は少し余韻を延ばす (最大9秒まで)
+        if (sealedTimer > 3.0) {
+          sealedTimer = 3.0;
+        }
+        return;
+      }
+    }
+
+    // 3. プレイ中の道具トレイからのドラッグ開始
+    if (gameState === 'PLAYING' && trayHideProgress < 0.3) {
+      for (let i = 0; i < traySlots.length; i++) {
+        const slot = traySlots[i];
+        if (Math.hypot(pt.x - slot.x, pt.y - slot.y) <= 74) {
+          hasInteracted = true;
+          const style = getStyleForSlot(slot);
+          dragState = {
+            pointerId: e.pointerId,
+            slotIndex: i,
+            kind: slot.kind,
+            style,
+            x: pt.x,
+            y: pt.y,
+            tapeActive: false,
+            tapeStrokes: [],
+            insideBlob: false
+          };
+          try {
+            canvas.setPointerCapture(e.pointerId);
+          } catch (err) {}
+          Sound.pick();
+          return;
+        }
+      }
+
+      // 中央のおもちゃまたは途中の塊をタップしたときの反応
+      const pos = getBlobCenterY();
+      if (Math.hypot(pt.x - pos.x, pt.y - pos.y) <= blob.radius * 1.08) {
+        if (blob.layers.length === 0) {
+          currentToy.bounce = 1.0;
+          Sound.toyBounce();
+        } else {
+          blob.wobbleT = 0.5;
+          blob.wobbleAmp = 0.045;
+          blob.wobbleDir = pt.x < pos.x ? 1 : -1;
+          spawnTapPuff(pt.x, pt.y);
+          Sound.heavyThud();
+        }
+        return;
+      }
+    }
+
+    // 4. 背景ギミック（天井のモビールタップでチリンと揺れる）
+    if (Math.hypot(pt.x - 815, pt.y - 125) < 85) {
+      mobileSwingBoost = 1.0;
+      Sound.chimeBell();
+      return;
+    }
+
+    // 5. 床の切れ端タップでカサッと舞う
+    nudgeFloorScraps(pt.x, pt.y, 85);
+  }, { passive: false });
+
+  function nudgeFloorScraps(wx, wy, radius) {
+    let hit = false;
+    for (const s of floorScraps) {
+      if (s.fallT < s.fallDur) continue;
+      const dx = s.tx - wx;
+      const dy = s.ty - wy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < radius && dist > 0.1) {
+        const force = (1 - dist / radius) * 110;
+        s.nudgeVx += (dx / dist) * force;
+        s.nudgeVy += (dy / dist) * force * 0.6;
+        hit = true;
+      }
+    }
+    if (hit) {
+      Sound.rustle();
+    }
+  }
+
+  canvas.addEventListener('pointermove', (e) => {
+    e.preventDefault();
+    const pt = screenToWorld(e.clientX, e.clientY);
+
+    if (!dragState) {
+      // 指で床をなぞった時も切れ端がカサカサ動く
+      if (e.buttons > 0 || e.pointerType === 'touch') {
+        nudgeFloorScraps(pt.x, pt.y, 55);
+      }
+      return;
+    }
+    if (e.pointerId !== dragState.pointerId) return;
+
+    idleTime = 0;
+    dragState.x = pt.x;
+    dragState.y = pt.y;
+
+    // テープを塊の上でぐるぐる動かすとリアルタイムに巻き付く
+    if (dragState.kind === 'tape' && gameState === 'PLAYING') {
+      const pos = getBlobCenterY();
+      const dx = pt.x - pos.x;
+      const dy = pt.y - pos.y;
+      const dist = Math.hypot(dx, dy);
+      const r = Math.max(50, blob.radius);
+
+      if (dist <= r + 48) {
+        dragState.tapeActive = true;
+        const nx = dx / r;
+        const ny = dy / r;
+        if (!dragState.insideBlob) {
+          dragState.insideBlob = true;
+          dragState.tapeStrokes.push([{ x: nx, y: ny }]);
+        } else {
+          const curStroke = dragState.tapeStrokes[dragState.tapeStrokes.length - 1];
+          const lastPt = curStroke[curStroke.length - 1];
+          if (Math.hypot(nx - lastPt.x, ny - lastPt.y) > 0.12) {
+            curStroke.push({ x: nx, y: ny });
+            Sound.tapePull(worldTime);
+          }
+        }
+      } else if (dist > r + 75) {
+        dragState.insideBlob = false;
+      }
+    }
+  }, { passive: false });
+
+  function endDrag(e) {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    e.preventDefault();
+
+    const d = dragState;
+    dragState = null;
+
+    if (gameState !== 'PLAYING') return;
+
+    const pos = getBlobCenterY();
+    const dx = d.x - pos.x;
+    const dy = d.y - pos.y;
+    const dist = Math.hypot(dx, dy);
+    const hitRange = blob.radius + 95;
+
+    if (d.kind === 'tape') {
+      if (d.tapeActive || dist <= hitRange) {
+        traySlots[d.slotIndex].styleIdx++;
+        applyTapeWrap(d.style, d.tapeStrokes, d.x, d.y);
+      }
+    } else if (dist <= hitRange) {
+      traySlots[d.slotIndex].styleIdx++;
+      if (d.kind === 'box') {
+        applyBoxWrap(d.style);
+      } else if (d.kind === 'paper') {
+        applyPaperWrap(d.style);
+      } else if (d.kind === 'ribbon') {
+        applyRibbonWrap(d.style, dx, dy);
+      }
+    }
+  }
+
+  canvas.addEventListener('pointerup', endDrag, { passive: false });
+  canvas.addEventListener('pointercancel', endDrag, { passive: false });
+
+  // =========================================================================
+  // 更新ループ
+  // =========================================================================
+  function update(dt) {
+    worldTime += dt;
+    idleTime += dt;
+
+    // 背景の雲
+    for (const c of clouds) {
+      c.x += c.speed * dt;
+      if (c.x > 340) c.x = 70;
+    }
+
+    // 光の粒（ほこり）
+    for (const m of dustMotes) {
+      m.y += m.speedY * dt;
+      if (m.y < 50) {
+        m.y = 580;
+        m.x = 120 + Math.random() * 780;
+      }
+    }
+
+    // モビールのタップ揺れ減衰
+    if (mobileSwingBoost > 0) {
+      mobileSwingBoost = Math.max(0, mobileSwingBoost - dt * 0.45);
+    }
+
+    // 床の切れ端アニメーション（落下＋そよ風＋指なぞり移動）
+    const breeze = Math.sin(worldTime * 0.85) * Math.max(0, Math.sin(worldTime * 0.37));
+    for (const s of floorScraps) {
+      if (s.fallT < s.fallDur) {
+        s.fallT = Math.min(s.fallDur, s.fallT + dt);
+      } else {
+        // ときどき吹く優しい風で軽い紙片がわずかに揺れる
+        if (s.kind === 'paper' || s.kind === 'ribbon') {
+          s.tx += breeze * 3.5 * dt * Math.sin(s.phase + worldTime);
+        }
+        if (Math.abs(s.nudgeVx) > 0.1 || Math.abs(s.nudgeVy) > 0.1) {
+          s.tx = Math.max(198, Math.min(995, s.tx + s.nudgeVx * dt));
+          s.ty = Math.max(525, Math.min(750, s.ty + s.nudgeVy * dt));
+          s.rot += s.nudgeVx * 0.01 * dt;
+          s.nudgeVx *= Math.pow(0.04, dt);
+          s.nudgeVy *= Math.pow(0.04, dt);
+        }
+      }
+    }
+
+    // パーティクル更新
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        particles.splice(i, 1);
+        continue;
+      }
+      if (p.kind === 'confetti') {
+        p.vy += 320 * dt;
+        p.vx *= Math.pow(0.4, dt);
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.rot += p.vrot * dt;
+      } else {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      }
+    }
+
+    // コレクション棚の揺れ減衰
+    for (const col of collections) {
+      if (col.wobble > 0) {
+        col.wobble = Math.max(0, col.wobble - dt * 2.2);
+      }
+    }
+
+    // おもちゃの登場・バウンス更新
+    if (currentToy.bounce > 0) {
+      currentToy.bounce = Math.max(0, currentToy.bounce - dt * 2.4);
+    }
+
+    // 塊の揺れ・スケール復帰
+    if (blob.wobbleT > 0) {
+      blob.wobbleT = Math.max(0, blob.wobbleT - dt);
+    }
+    blob.popScale += (1 - blob.popScale) * Math.min(1, dt * 12);
+
+    // 箱の押し込み・フタ閉じアニメ
+    if (boxPackAnim) {
+      boxPackAnim.t += dt;
+      if (boxPackAnim.t >= boxPackAnim.dur) {
+        const anim = boxPackAnim;
+        boxPackAnim = null;
+        commitBoxLayer(anim.style, anim.nextRadius, anim.nextBumps, anim.angle, anim.peeks);
+      }
+    }
+
+    if (paperWrapAnim) {
+      paperWrapAnim.t += dt;
+      if (paperWrapAnim.t >= paperWrapAnim.dur) {
+        paperWrapAnim = null;
+      }
+    }
+
+    // トレイの表示/非表示トランジション
+    const targetTrayHide = (gameState === 'SEALED' || gameState === 'STORING') ? 1 : 0;
+    trayHideProgress += (targetTrayHide - trayHideProgress) * Math.min(1, dt * 7);
+
+    // ステート進行
+    if (gameState === 'SPAWNING') {
+      currentToy.spawnT += dt * 1.6;
+      if (currentToy.spawnT >= 1) {
+        currentToy.spawnT = 1;
+        gameState = 'PLAYING';
+      }
+    } else if (gameState === 'SEALED') {
+      sealedTimer += dt;
+      sealedTotalTimer += dt;
+      // 放置していても約4.8秒後（タップ連打中でも最大9秒後）に風船が運んで次のおもちゃが現れる
+      if (sealedTimer >= 4.8 || sealedTotalTimer >= 9.0) {
+        startStoringSealedBlob();
+      }
+    } else if (gameState === 'STORING' && storingAnim) {
+      storingAnim.t += dt;
+      if (storingAnim.t >= storingAnim.dur) {
+        collections.push({
+          thumb: storingAnim.thumbCanvas,
+          layerCount: storingAnim.layerCount,
+          boxCount: storingAnim.boxCount,
+          wobble: 0.7,
+          wobbleDir: 1
+        });
+        storingAnim = null;
+        Sound.storePop();
+        resetBlobWithNewToy();
+      }
+    }
+  }
+
+  // =========================================================================
+  // 描画関数群
+  // =========================================================================
+
+  function drawRoundedRect(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function drawStarShape(c, cx, cy, spikes, outerR, innerR, rot = 0) {
+    c.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i * Math.PI) / spikes - Math.PI * 0.5 + rot;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+  }
+
+  function drawBackground() {
+    // 画面端の余白領域までシームレスに背景が広がるよう余裕を持って描画
+    const extX = 500;
+    const extY = 400;
+
+    // 壁紙
+    ctx.fillStyle = '#FFF7EC';
+    ctx.fillRect(-extX, -extY, BASE_W + extX * 2, 520 + extY);
+
+    ctx.fillStyle = '#FCEEDD';
+    for (let x = -480; x < BASE_W + 480; x += 64) {
+      ctx.fillRect(x, -extY, 30, 520 + extY);
+    }
+
+    // 壁の幅木
+    ctx.fillStyle = '#EAD2B5';
+    ctx.fillRect(-extX, 504, BASE_W + extX * 2, 16);
+    ctx.fillStyle = '#D6B793';
+    ctx.fillRect(-extX, 518, BASE_W + extX * 2, 4);
+
+    // 木の床
+    const floorGrad = ctx.createLinearGradient(0, 522, 0, BASE_H + 200);
+    floorGrad.addColorStop(0, '#E8C094');
+    floorGrad.addColorStop(1, '#D6A673');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-extX, 522, BASE_W + extX * 2, BASE_H - 522 + extY);
+
+    // 床の板目
+    ctx.strokeStyle = 'rgba(155, 104, 56, 0.22)';
+    ctx.lineWidth = 2;
+    for (let y = 565; y < BASE_H + 160; y += 52) {
+      ctx.beginPath();
+      ctx.moveTo(-extX, y);
+      ctx.lineTo(BASE_W + extX, y);
+      ctx.stroke();
+    }
+
+    // アーチ窓（左奥〜中央左）
+    const wx = 240;
+    const wy = 90;
+    const ww = 160;
+    const wh = 210;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(wx + ww * 0.5, wy + ww * 0.5, ww * 0.5, Math.PI, 0);
+    ctx.lineTo(wx + ww, wy + wh);
+    ctx.lineTo(wx, wy + wh);
+    ctx.closePath();
+    ctx.clip();
+
+    // 空
+    const skyGrad = ctx.createLinearGradient(0, wy, 0, wy + wh);
+    skyGrad.addColorStop(0, '#BCE6FF');
+    skyGrad.addColorStop(1, '#E6F7FF');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    // 流れる雲
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    for (const c of clouds) {
+      ctx.save();
+      ctx.translate(wx + (c.x % 220) - 30, c.y);
+      ctx.scale(c.s, c.s);
+      ctx.beginPath();
+      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.arc(20, -6, 26, 0, Math.PI * 2);
+      ctx.arc(44, 0, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 窓枠
+    ctx.save();
+    ctx.strokeStyle = '#FFFDF9';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(wx + ww * 0.5, wy + ww * 0.5, ww * 0.5, Math.PI, 0);
+    ctx.lineTo(wx + ww, wy + wh);
+    ctx.lineTo(wx, wy + wh);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(wx + ww * 0.5, wy);
+    ctx.lineTo(wx + ww * 0.5, wy + wh);
+    ctx.moveTo(wx, wy + wh * 0.56);
+    ctx.lineTo(wx + ww, wy + wh * 0.56);
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#E0C8AC';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(wx - 6, wy + wh, ww + 12, 10);
+    ctx.restore();
+
+    // 窓から差し込む柔らかい光の筋
+    ctx.save();
+    const rayGrad = ctx.createLinearGradient(wx + 40, wy + 80, wx + 360, 560);
+    rayGrad.addColorStop(0, 'rgba(255, 252, 230, 0.28)');
+    rayGrad.addColorStop(1, 'rgba(255, 252, 230, 0.0)');
+    ctx.fillStyle = rayGrad;
+    ctx.beginPath();
+    ctx.moveTo(wx + 10, wy + 70);
+    ctx.lineTo(wx + ww - 10, wy + 50);
+    ctx.lineTo(wx + 430, 560);
+    ctx.lineTo(wx + 140, 560);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // 奥のおもちゃ棚シルエット（右奥）
+    ctx.save();
+    ctx.fillStyle = '#F0D9BE';
+    drawRoundedRect(ctx, 730, 250, 230, 14, 6);
+    ctx.fill();
+    // 棚の上の小さな積み木と木馬シルエット
+    ctx.fillStyle = '#F5B0B8';
+    ctx.fillRect(755, 222, 28, 28);
+    ctx.fillStyle = '#A8DEC9';
+    ctx.beginPath();
+    ctx.moveTo(751, 222);
+    ctx.lineTo(769, 200);
+    ctx.lineTo(787, 222);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#FAD889';
+    ctx.beginPath();
+    ctx.arc(825, 234, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#B8D4F5';
+    drawRoundedRect(ctx, 868, 214, 42, 36, 8);
+    ctx.fill();
+    ctx.restore();
+
+    // 天井のガーランド（風で揺れ続ける三角フラッグとリボン）
+    drawGarland();
+
+    // 天井のモビール（常にくるくる回り揺れ続ける）
+    drawMobile();
+
+    // 空気中のキラキラ光の粒
+    ctx.save();
+    for (const m of dustMotes) {
+      const x = m.x + Math.sin(worldTime * 1.1 + m.phase) * m.ampX;
+      const alpha = 0.25 + 0.25 * Math.sin(worldTime * 2 + m.phase);
+      ctx.fillStyle = `rgba(255, 248, 215, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 作業ラグ（中央床の柔らかい楕円マット）
+    ctx.save();
+    ctx.fillStyle = '#F7E4CC';
+    ctx.beginPath();
+    ctx.ellipse(WORK_CX, 560, 265, 54, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#E8CAA7';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawGarland() {
+    ctx.save();
+    const startX = 195;
+    const endX = 720;
+    const sag = 38 + Math.sin(worldTime * 1.4) * 5;
+    const colors = ['#FF9AA8', '#FFD97D', '#9CE5C8', '#99D1FF', '#D9B8FF'];
+
+    ctx.strokeStyle = '#D1B392';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(startX, 14);
+    ctx.quadraticCurveTo((startX + endX) * 0.5, 14 + sag * 2, endX, 18);
+    ctx.stroke();
+
+    const count = 9;
+    for (let i = 1; i <= count; i++) {
+      const t = i / (count + 1);
+      const bx = (1 - t) * startX + t * endX;
+      const by = (1 - t) * (1 - t) * 14 + 2 * (1 - t) * t * (14 + sag * 2) + t * t * 18;
+      const sway = Math.sin(worldTime * 2.1 + i * 0.7) * 0.14;
+
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(sway);
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.moveTo(-15, 0);
+      ctx.lineTo(15, 0);
+      ctx.lineTo(2, 30);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 右端の揺れる垂れリボン
+    for (let r = 0; r < 2; r++) {
+      ctx.save();
+      ctx.translate(endX, 18);
+      const wave1 = Math.sin(worldTime * 2.4 + r * 1.3) * 12;
+      const wave2 = Math.cos(worldTime * 1.9 + r) * 16;
+      ctx.strokeStyle = r === 0 ? '#FF8FA3' : '#FFD166';
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(wave1, 24, -wave1, 46, wave2, 68 + r * 10);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawMobile() {
+    ctx.save();
+    const mx = 835;
+    const boost = mobileSwingBoost * Math.sin(worldTime * 9) * 0.18;
+    const swing = Math.sin(worldTime * 1.05) * 0.08 + boost;
+
+    ctx.translate(mx, 0);
+    ctx.rotate(swing);
+
+    // 吊り糸
+    ctx.strokeStyle = '#C9AE91';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 74);
+    ctx.stroke();
+
+    // 回転アーム (3D回転風の横幅伸縮)
+    const rotPhase = worldTime * 0.75;
+    const armSpan = 76;
+    const x1 = Math.cos(rotPhase) * armSpan;
+    const x2 = Math.cos(rotPhase + (Math.PI * 2) / 3) * armSpan;
+    const x3 = Math.cos(rotPhase + (Math.PI * 4) / 3) * armSpan;
+
+    ctx.strokeStyle = '#D4A87A';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(Math.min(x1, x2, x3), 74);
+    ctx.lineTo(Math.max(x1, x2, x3), 74);
+    ctx.stroke();
+
+    // 中央のお月さま
+    ctx.beginPath();
+    ctx.moveTo(0, 74);
+    ctx.lineTo(0, 112);
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#C9AE91';
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(0, 128);
+    ctx.rotate(Math.sin(worldTime * 1.6) * 0.15);
+    ctx.fillStyle = '#FFE07D';
+    ctx.beginPath();
+    ctx.arc(0, 0, 18, 0.3, Math.PI * 1.85);
+    ctx.arc(7, -4, 14, Math.PI * 1.8, 0.35, true);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // 3つの回るお星さま＆雲チャーム
+    const items = [
+      { x: x1, len: 46, col: '#FF9EB5', phase: 0 },
+      { x: x2, len: 62, col: '#8FD6FF', phase: 2.1 },
+      { x: x3, len: 52, col: '#A3EBB9', phase: 4.2 }
+    ];
+    for (const it of items) {
+      ctx.strokeStyle = '#C9AE91';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(it.x, 74);
+      ctx.lineTo(it.x, 74 + it.len);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(it.x, 74 + it.len + 12);
+      const spinScale = 0.45 + 0.55 * Math.abs(Math.sin(worldTime * 1.3 + it.phase));
+      ctx.scale(spinScale, 1);
+      ctx.fillStyle = it.col;
+      drawStarShape(ctx, 0, 0, 5, 14, 7, 0);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // 床に落ちた端くれ（痕跡）の描画
+  function drawFloorScraps() {
+    for (const s of floorScraps) {
+      const p = Math.min(1, s.fallT / s.fallDur);
+      const ease = 1 - Math.pow(1 - p, 2);
+      const swayX = p < 1 ? Math.sin(p * Math.PI * 3 + s.phase) * 18 * (1 - p) : 0;
+      const cx = s.x + (s.tx - s.x) * ease + swayX;
+      const cy = s.y + (s.ty - s.y) * ease;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(s.rot + (p < 1 ? (1 - p) * 1.5 : 0));
+
+      // 落ちた後の小さな影
+      ctx.fillStyle = 'rgba(110, 70, 30, 0.12)';
+      ctx.beginPath();
+      ctx.ellipse(1, 3 + (1 - p) * 12, 10, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (s.kind === 'tape') {
+        ctx.fillStyle = s.color;
+        ctx.globalAlpha = 0.88;
+        ctx.beginPath();
+        ctx.moveTo(-s.w * 0.5, -s.h * 0.5);
+        ctx.quadraticCurveTo(0, -s.h * 0.5 + s.curl, s.w * 0.5, -s.h * 0.5);
+        ctx.lineTo(s.w * 0.46, s.h * 0.5);
+        ctx.quadraticCurveTo(0, s.h * 0.5 + s.curl, -s.w * 0.46, s.h * 0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = s.border;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else if (s.kind === 'paper') {
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.moveTo(-s.size * 0.5, -s.size * 0.35);
+        ctx.lineTo(s.size * 0.55, -s.size * 0.2);
+        ctx.lineTo(s.size * 0.15, s.size * 0.55);
+        ctx.lineTo(-s.size * 0.45, s.size * 0.3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = s.sub;
+        ctx.beginPath();
+        ctx.arc(0, 0, s.size * 0.16, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (s.kind === 'puff') {
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, s.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (s.kind === 'ribbon') {
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.moveTo(-s.w * 0.5, -s.h * 0.5);
+        ctx.lineTo(s.w * 0.5, -s.h * 0.5);
+        ctx.lineTo(s.w * 0.32, 0);
+        ctx.lineTo(s.w * 0.5, s.h * 0.5);
+        ctx.lineTo(-s.w * 0.5, s.h * 0.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // コレクション棚の描画 (文字ゼロ：ミニ塊＋箱アイコン数＋層ビーズ数)
+  // =========================================================================
+  function drawCollectionShelf() {
+    const { x, y, w, h } = SHELF_RECT;
+
+    ctx.save();
+    // 棚の外枠の影
+    ctx.fillStyle = 'rgba(120, 78, 38, 0.14)';
+    drawRoundedRect(ctx, x + 5, y + 7, w, h, 18);
+    ctx.fill();
+
+    // 棚本体
+    ctx.fillStyle = '#DDA974';
+    drawRoundedRect(ctx, x, y, w, h, 18);
+    ctx.fill();
+    ctx.strokeStyle = '#B8814D';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // 棚の内側背板
+    ctx.fillStyle = '#F5DFC6';
+    drawRoundedRect(ctx, x + 9, y + 10, w - 18, h - 20, 12);
+    ctx.fill();
+
+    // 上部の飾り屋根マーク（おもちゃ箱コレクションのシンボル星）
+    ctx.fillStyle = '#DDA974';
+    drawRoundedRect(ctx, x + 36, y - 16, w - 72, 26, 12);
+    ctx.fill();
+    ctx.strokeStyle = '#B8814D';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = '#FFE073';
+    drawStarShape(ctx, x + w * 0.5, y - 3, 5, 10, 5, 0);
+    ctx.fill();
+
+    // 棚板の横ラインを描画
+    const total = collections.length;
+    const cols = total <= 10 ? 2 : (total <= 21 ? 3 : 4);
+    const rowsVisible = Math.max(5, Math.ceil(Math.max(1, total) / cols));
+    const cellH = Math.min(118, (h - 36) / rowsVisible);
+
+    for (let r = 1; r <= rowsVisible; r++) {
+      const sy = y + 18 + r * cellH - 6;
+      if (sy < y + h - 14) {
+        ctx.fillStyle = '#D49E68';
+        ctx.fillRect(x + 9, sy, w - 18, 6);
+      }
+    }
+
+    // 蓄積された封印塊と記録（箱の数・層の数）の描画
+    const badgeColors = ['#FF8296', '#FFB84D', '#5CC99B', '#68B2FF', '#B98EFF'];
+
+    for (let i = 0; i < total; i++) {
+      const item = collections[i];
+      const slot = getCollectionSlotRect(i, total);
+      const drawSize = Math.min(slot.cellW * 0.86, slot.cellH * 0.72);
+
+      ctx.save();
+      ctx.translate(slot.cx, slot.cy);
+      if (item.wobble > 0) {
+        const ang = Math.sin(item.wobble * Math.PI * 5) * 0.16 * item.wobble * item.wobbleDir;
+        ctx.rotate(ang);
+      }
+      ctx.drawImage(item.thumb, -drawSize * 0.5, -drawSize * 0.5, drawSize, drawSize);
+      ctx.restore();
+
+      // 記録プレート：上段に「使った箱のミニ箱アイコン」、下段に「包んだ層の数のビーズ玉」
+      const plateY = slot.cy + drawSize * 0.45;
+      const maxWidth = slot.cellW - 6;
+
+      // 使った箱の記録（ミニ茶色箱アイコンを並べる）
+      if (item.boxCount > 0) {
+        const bCount = Math.min(item.boxCount, 9);
+        const bSize = Math.min(7, (maxWidth - 4) / Math.max(4, bCount) - 1.5);
+        const totalBW = bCount * (bSize + 1.5) - 1.5;
+        let bx = slot.cx - totalBW * 0.5;
+        for (let b = 0; b < bCount; b++) {
+          ctx.fillStyle = '#C98E54';
+          ctx.fillRect(bx, plateY - 2, bSize, bSize * 0.85);
+          ctx.strokeStyle = '#8C5B2B';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(bx, plateY - 2, bSize, bSize * 0.85);
+          bx += bSize + 1.5;
+        }
+      }
+
+      // 包んだ層の数の記録（カラフルな丸ビーズを並べる）
+      const lCount = Math.min(item.layerCount, 12);
+      const dotR = Math.min(2.8, (maxWidth / Math.max(6, lCount)) * 0.36);
+      const step = dotR * 2.35;
+      const startDotX = slot.cx - ((lCount - 1) * step) * 0.5;
+      const dotY = plateY + 8;
+      for (let l = 0; l < lCount; l++) {
+        ctx.fillStyle = badgeColors[l % badgeColors.length];
+        ctx.beginPath();
+        ctx.arc(startDotX + l * step, dotY, dotR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // おもちゃ6種類の描画 (包まれる前は呼吸・まばたき・ぜんまい回転などで動く)
+  // =========================================================================
+  function drawToy(c, type, t) {
+    c.save();
+    const breath = 1 + Math.sin(t * 2.6) * 0.025;
+    const tilt = Math.sin(t * 1.7) * 0.04;
+    const bounceY = currentToy.bounce > 0
+      ? -Math.abs(Math.sin(currentToy.bounce * Math.PI * 2)) * 22 * currentToy.bounce
+      : 0;
+
+    c.translate(0, bounceY);
+    c.rotate(tilt);
+    c.scale(breath, 2 - breath);
+
+    const isBlink = (t % 3.8) > 3.66;
+
+    if (type === 'bear') {
+      // くまのぬいぐるみ
+      const earWiggle = Math.sin(t * 3.5) * 0.08;
+      c.fillStyle = '#B87B4B';
+      // 耳
+      c.save();
+      c.translate(-26, -34);
+      c.rotate(-earWiggle);
+      c.beginPath(); c.arc(0, 0, 13, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#E8C39E';
+      c.beginPath(); c.arc(0, 0, 7, 0, Math.PI * 2); c.fill();
+      c.restore();
+
+      c.save();
+      c.fillStyle = '#B87B4B';
+      c.translate(26, -34);
+      c.rotate(earWiggle);
+      c.beginPath(); c.arc(0, 0, 13, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#E8C39E';
+      c.beginPath(); c.arc(0, 0, 7, 0, Math.PI * 2); c.fill();
+      c.restore();
+
+      // 体と手足
+      c.fillStyle = '#B87B4B';
+      c.beginPath(); c.ellipse(0, 20, 30, 27, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#E8C39E';
+      c.beginPath(); c.ellipse(0, 22, 18, 16, 0, 0, Math.PI * 2); c.fill();
+
+      c.fillStyle = '#AD7040';
+      c.beginPath(); c.arc(-28, 14, 10, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(28, 14, 10, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(-18, 42, 12, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(18, 42, 12, 0, Math.PI * 2); c.fill();
+
+      // 頭
+      c.fillStyle = '#C48554';
+      c.beginPath(); c.arc(0, -14, 28, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#F0CFAF';
+      c.beginPath(); c.ellipse(0, -8, 13, 10, 0, 0, Math.PI * 2); c.fill();
+
+      // 目と鼻
+      c.fillStyle = '#422918';
+      if (isBlink) {
+        c.lineWidth = 2.5;
+        c.strokeStyle = '#422918';
+        c.beginPath();
+        c.moveTo(-14, -18); c.lineTo(-7, -18);
+        c.moveTo(7, -18); c.lineTo(14, -18);
+        c.stroke();
+      } else {
+        c.beginPath(); c.arc(-10, -18, 3.5, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(10, -18, 3.5, 0, Math.PI * 2); c.fill();
+      }
+      c.beginPath(); c.ellipse(0, -11, 5, 3.5, 0, 0, Math.PI * 2); c.fill();
+
+      // 赤いリボン蝶ネクタイ
+      c.fillStyle = '#FF5E73';
+      c.beginPath();
+      c.moveTo(0, 6); c.lineTo(-13, 0); c.lineTo(-13, 12); c.closePath();
+      c.moveTo(0, 6); c.lineTo(13, 0); c.lineTo(13, 12); c.closePath();
+      c.fill();
+      c.beginPath(); c.arc(0, 6, 4, 0, Math.PI * 2); c.fill();
+
+    } else if (type === 'car') {
+      // ぜんまいミニカー
+      const rollX = Math.sin(t * 2.4) * 4;
+      c.translate(rollX, 6);
+
+      // ぜんまいキー（背中でくるくる回る）
+      c.save();
+      c.translate(-34, -12);
+      const keyScale = Math.cos(t * 4.5);
+      c.strokeStyle = '#E5B23A';
+      c.lineWidth = 4;
+      c.beginPath(); c.moveTo(0, 0); c.lineTo(-12, -6); c.stroke();
+      c.save();
+      c.translate(-14, -8);
+      c.scale(1, Math.max(0.2, Math.abs(keyScale)));
+      c.beginPath();
+      c.arc(-4, -5, 6, 0, Math.PI * 2);
+      c.arc(-4, 5, 6, 0, Math.PI * 2);
+      c.stroke();
+      c.restore();
+      ctx.restore();
+
+      // ボディ
+      c.fillStyle = '#FF6363';
+      c.beginPath();
+      c.moveTo(-42, 18);
+      c.lineTo(-42, -2);
+      c.quadraticCurveTo(-38, -12, -24, -12);
+      c.quadraticCurveTo(-16, -34, 6, -34);
+      c.quadraticCurveTo(24, -34, 30, -12);
+      c.quadraticCurveTo(45, -10, 45, 6);
+      c.lineTo(45, 18);
+      c.closePath();
+      c.fill();
+
+      // 窓
+      c.fillStyle = '#C9EEFF';
+      c.beginPath();
+      c.moveTo(-17, -12);
+      c.quadraticCurveTo(-11, -27, 5, -27);
+      c.quadraticCurveTo(18, -27, 23, -12);
+      c.closePath();
+      c.fill();
+
+      // ヘッドライト
+      c.fillStyle = '#FFE985';
+      c.beginPath(); c.ellipse(43, 2, 4, 6, 0, 0, Math.PI * 2); c.fill();
+
+      // タイヤ
+      for (const wx of [-24, 24]) {
+        c.save();
+        c.translate(wx, 20);
+        c.rotate(rollX * 0.15);
+        c.fillStyle = '#3B3B42';
+        c.beginPath(); c.arc(0, 0, 14, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#EFEFEF';
+        c.beginPath(); c.arc(0, 0, 7, 0, Math.PI * 2); c.fill();
+        c.restore();
+      }
+
+    } else if (type === 'robot') {
+      // ブリキのロボット
+      const armWave = Math.sin(t * 3.2) * 0.25;
+      // アンテナ
+      c.strokeStyle = '#6E8898';
+      c.lineWidth = 4;
+      c.beginPath(); c.moveTo(0, -34); c.lineTo(0, -48); c.stroke();
+      const glow = 0.6 + 0.4 * Math.sin(t * 6);
+      c.fillStyle = `rgba(255, 95, 110, ${glow.toFixed(2)})`;
+      c.beginPath(); c.arc(0, -51, 6.5, 0, Math.PI * 2); c.fill();
+
+      // 腕
+      c.strokeStyle = '#6E8898';
+      c.lineWidth = 6;
+      c.lineCap = 'round';
+      c.save();
+      c.translate(-26, 4);
+      c.rotate(armWave);
+      c.beginPath(); c.moveTo(0, 0); c.lineTo(-14, 16); c.stroke();
+      c.restore();
+      c.save();
+      c.translate(26, 4);
+      c.rotate(-armWave);
+      c.beginPath(); c.moveTo(0, 0); c.lineTo(14, 16); c.stroke();
+      c.restore();
+
+      // 足
+      c.fillStyle = '#6E8898';
+      drawRoundedRect(c, -18, 30, 12, 16, 4); c.fill();
+      drawRoundedRect(c, 6, 30, 12, 16, 4); c.fill();
+
+      // 胴体
+      c.fillStyle = '#7EC8E3';
+      drawRoundedRect(c, -26, -4, 52, 38, 10); c.fill();
+      c.fillStyle = '#FFF3B0';
+      drawRoundedRect(c, -16, 6, 32, 18, 5); c.fill();
+      c.fillStyle = '#FF7B89';
+      c.beginPath(); c.arc(-7, 15, 4, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#6BD69F';
+      c.beginPath(); c.arc(7, 15, 4, 0, Math.PI * 2); c.fill();
+
+      // 頭
+      c.fillStyle = '#92D5EC';
+      drawRoundedRect(c, -22, -36, 44, 30, 9); c.fill();
+      c.fillStyle = '#FFE066';
+      c.beginPath(); c.arc(-9, -21, 5.5, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(9, -21, 5.5, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#334455';
+      c.beginPath(); c.arc(-9, -21, 2.3, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(9, -21, 2.3, 0, Math.PI * 2); c.fill();
+
+    } else if (type === 'duck') {
+      // あひるちゃん
+      c.fillStyle = '#FFE054';
+      // 体
+      c.beginPath();
+      c.ellipse(3, 18, 33, 24, 0, 0, Math.PI * 2);
+      c.fill();
+      // しっぽ
+      c.beginPath();
+      c.moveTo(28, 8); c.lineTo(42, -2); c.lineTo(33, 20); c.closePath();
+      c.fill();
+      // 翼
+      c.fillStyle = '#F5CA31';
+      c.beginPath();
+      c.ellipse(5, 19, 17, 11, -0.2, 0, Math.PI * 2);
+      c.fill();
+
+      // 頭（ゆらゆら首をかしげる）
+      c.save();
+      c.translate(-12, -12);
+      c.rotate(Math.sin(t * 2.5) * 0.08);
+      c.fillStyle = '#FFE054';
+      c.beginPath(); c.arc(0, 0, 22, 0, Math.PI * 2); c.fill();
+      // くちばし
+      c.fillStyle = '#FF9248';
+      c.beginPath();
+      c.ellipse(-22, 3, 11, 6.5, 0.1, 0, Math.PI * 2);
+      c.fill();
+      // 目
+      c.fillStyle = '#33291F';
+      if (!isBlink) {
+        c.beginPath(); c.arc(-8, -4, 3.6, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#FFFFFF';
+        c.beginPath(); c.arc(-9, -5.2, 1.3, 0, Math.PI * 2); c.fill();
+      }
+      // 水兵さん帽子
+      c.fillStyle = '#FFFFFF';
+      c.beginPath(); c.ellipse(3, -20, 14, 6, 0.18, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#5CA8FF';
+      c.fillRect(-9, -20, 24, 4);
+      c.restore();
+
+    } else if (type === 'rocket') {
+      // おもちゃのロケット
+      // 下のふわふわ綿けむり
+      c.fillStyle = '#FFFFFF';
+      for (let i = -1; i <= 1; i++) {
+        const py = 38 + Math.sin(t * 4 + i * 1.5) * 3;
+        c.beginPath();
+        c.arc(i * 12, py, 9 - Math.abs(i) * 1.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      // 羽根
+      c.fillStyle = '#FF6B7A';
+      c.beginPath();
+      c.moveTo(-18, 12); c.lineTo(-34, 32); c.lineTo(-14, 28); c.closePath();
+      c.moveTo(18, 12); c.lineTo(34, 32); c.lineTo(14, 28); c.closePath();
+      c.fill();
+
+      // 本体
+      c.fillStyle = '#FFFDF9';
+      c.beginPath();
+      c.moveTo(0, -46);
+      c.quadraticCurveTo(28, -14, 20, 30);
+      c.lineTo(-20, 30);
+      c.quadraticCurveTo(-28, -14, 0, -46);
+      c.closePath();
+      c.fill();
+
+      // 先端の赤
+      c.save();
+      c.clip();
+      c.fillStyle = '#FF6B7A';
+      c.fillRect(-30, -50, 60, 24);
+      c.fillRect(-30, 18, 60, 14);
+      c.restore();
+
+      // 丸窓
+      c.fillStyle = '#7CC6FE';
+      c.beginPath(); c.arc(0, -5, 11, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#FFD166';
+      c.lineWidth = 3.5;
+      c.stroke();
+
+    } else {
+      // たれ耳うさぎのぬいぐるみ
+      const earSway = Math.sin(t * 2.8) * 0.1;
+      // たれ耳
+      c.fillStyle = '#FFB8D0';
+      c.save();
+      c.translate(-18, -24);
+      c.rotate(0.25 + earSway);
+      c.beginPath(); c.ellipse(-6, 18, 9, 22, 0.2, 0, Math.PI * 2); c.fill();
+      c.restore();
+      c.save();
+      c.translate(18, -24);
+      c.rotate(-0.25 - earSway);
+      c.beginPath(); c.ellipse(6, 18, 9, 22, -0.2, 0, Math.PI * 2); c.fill();
+      c.restore();
+
+      // 体
+      c.fillStyle = '#FFC8DA';
+      c.beginPath(); c.ellipse(0, 20, 26, 24, 0, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#FFF5F8';
+      c.beginPath(); c.ellipse(0, 22, 15, 14, 0, 0, Math.PI * 2); c.fill();
+
+      // 足
+      c.fillStyle = '#FFB8D0';
+      c.beginPath(); c.arc(-16, 40, 10, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(16, 40, 10, 0, Math.PI * 2); c.fill();
+
+      // 頭
+      c.fillStyle = '#FFD1E0';
+      c.beginPath(); c.arc(0, -14, 24, 0, Math.PI * 2); c.fill();
+
+      // 顔
+      c.fillStyle = '#52343E';
+      if (!isBlink) {
+        c.beginPath(); c.arc(-9, -16, 3.2, 0, Math.PI * 2); c.fill();
+        c.beginPath(); c.arc(9, -16, 3.2, 0, Math.PI * 2); c.fill();
+      }
+      c.fillStyle = '#FF7A9E';
+      c.beginPath(); c.arc(0, -10, 3.2, 0, Math.PI * 2); c.fill();
+    }
+
+    c.restore();
+  }
+
+  // =========================================================================
+  // 塊（包んだ層がそのまま残って育つプレゼント塊）の描画
+  // =========================================================================
+  function drawPaperPattern(c, style, r) {
+    c.fillStyle = style.sub;
+    const step = Math.max(26, r * 0.28);
+    const lim = r * 1.25;
+
+    if (style.pattern === 'dots') {
+      let row = 0;
+      for (let y = -lim; y <= lim; y += step * 0.86) {
+        const off = (row % 2) * (step * 0.5);
+        for (let x = -lim; x <= lim; x += step) {
+          c.beginPath();
+          c.arc(x + off, y, step * 0.18, 0, Math.PI * 2);
+          c.fill();
+        }
+        row++;
+      }
+    } else if (style.pattern === 'stars') {
+      let row = 0;
+      for (let y = -lim; y <= lim; y += step) {
+        const off = (row % 2) * (step * 0.5);
+        for (let x = -lim; x <= lim; x += step) {
+          drawStarShape(c, x + off, y, 5, step * 0.22, step * 0.11, 0.2);
+          c.fill();
+        }
+        row++;
+      }
+    } else if (style.pattern === 'stripes') {
+      c.save();
+      c.rotate(0.55);
+      for (let x = -lim * 1.4; x <= lim * 1.4; x += step * 0.75) {
+        c.fillRect(x, -lim * 1.4, step * 0.28, lim * 2.8);
+      }
+      c.restore();
+    } else if (style.pattern === 'hearts') {
+      let row = 0;
+      for (let y = -lim; y <= lim; y += step) {
+        const off = (row % 2) * (step * 0.5);
+        const hs = step * 0.16;
+        for (let x = -lim; x <= lim; x += step) {
+          const hx = x + off;
+          c.beginPath();
+          c.arc(hx - hs * 0.6, y - hs * 0.3, hs * 0.75, 0, Math.PI * 2);
+          c.arc(hx + hs * 0.6, y - hs * 0.3, hs * 0.75, 0, Math.PI * 2);
+          c.moveTo(hx - hs * 1.3, y - hs * 0.05);
+          c.lineTo(hx, y + hs * 1.3);
+          c.lineTo(hx + hs * 1.3, y - hs * 0.05);
+          c.fill();
+        }
+        row++;
+      }
+    } else if (style.pattern === 'check') {
+      c.globalAlpha = 0.32;
+      for (let x = -lim; x <= lim; x += step * 0.8) {
+        c.fillRect(x, -lim, step * 0.36, lim * 2);
+      }
+      for (let y = -lim; y <= lim; y += step * 0.8) {
+        c.fillRect(-lim, y, lim * 2, step * 0.36);
+      }
+      c.globalAlpha = 1;
+    }
+  }
+
+  function drawTapeBand(c, ptsScaled, width, style) {
+    if (ptsScaled.length < 2) return;
+    c.save();
+    c.lineCap = 'butt';
+    c.lineJoin = 'round';
+
+    // テープの縁影
+    c.strokeStyle = 'rgba(80, 50, 20, 0.14)';
+    c.lineWidth = width + 3;
+    c.beginPath();
+    c.moveTo(ptsScaled[0].x, ptsScaled[0].y + 2);
+    for (let i = 1; i < ptsScaled.length; i++) {
+      c.lineTo(ptsScaled[i].x, ptsScaled[i].y + 2);
+    }
+    c.stroke();
+
+    // テープ本体
+    c.strokeStyle = style.color;
+    c.globalAlpha = style.pattern === 'kraft' ? 0.96 : 0.9;
+    c.lineWidth = width;
+    c.beginPath();
+    c.moveTo(ptsScaled[0].x, ptsScaled[0].y);
+    for (let i = 1; i < ptsScaled.length; i++) {
+      c.lineTo(ptsScaled[i].x, ptsScaled[i].y);
+    }
+    c.stroke();
+
+    // テープ上の模様やハイライト
+    c.globalAlpha = 0.55;
+    c.strokeStyle = style.stripe;
+    if (style.pattern === 'dots') {
+      c.setLineDash([2, width * 0.65]);
+      c.lineCap = 'round';
+      c.lineWidth = width * 0.36;
+    } else if (style.pattern === 'stripes') {
+      c.setLineDash([width * 0.35, width * 0.35]);
+      c.lineWidth = width * 0.8;
+    } else {
+      c.setLineDash([]);
+      c.lineWidth = width * 0.18;
+    }
+    c.beginPath();
+    c.moveTo(ptsScaled[0].x, ptsScaled[0].y - width * 0.18);
+    for (let i = 1; i < ptsScaled.length; i++) {
+      c.lineTo(ptsScaled[i].x, ptsScaled[i].y - width * 0.18);
+    }
+    c.stroke();
+    c.setLineDash([]);
+    c.restore();
+  }
+
+  function drawBow(c, x, y, size, style, rot) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+
+    // 垂れリボン
+    c.fillStyle = style.dark;
+    c.beginPath();
+    c.moveTo(-4, 4); c.lineTo(-size * 0.7, size * 0.95); c.lineTo(-size * 0.25, size * 0.85); c.closePath();
+    c.moveTo(4, 4); c.lineTo(size * 0.7, size * 0.95); c.lineTo(size * 0.25, size * 0.85); c.closePath();
+    c.fill();
+
+    // 左右のループ
+    c.fillStyle = style.main;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.bezierCurveTo(-size * 1.1, -size * 0.85, -size * 1.15, size * 0.75, 0, 4);
+    c.bezierCurveTo(size * 1.15, size * 0.75, size * 1.1, -size * 0.85, 0, 0);
+    c.fill();
+
+    c.strokeStyle = style.dark;
+    c.lineWidth = 2;
+    c.stroke();
+
+    // 結び目
+    c.fillStyle = style.light;
+    c.beginPath();
+    c.arc(0, 0, size * 0.28, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = style.dark;
+    c.stroke();
+    c.restore();
+  }
+
+  function drawBlobLayers(c, curRadius, curBumps, layers, animTime) {
+    // 最後の不透明層 (box または paper) を探す
+    let lastOpaqueIdx = -1;
+    for (let i = layers.length - 1; i >= 0; i--) {
+      if (layers[i].kind === 'box' || layers[i].kind === 'paper') {
+        lastOpaqueIdx = i;
+        break;
+      }
+    }
+
+    if (lastOpaqueIdx === -1) {
+      // まだ箱や包装紙で包まれていない（おもちゃが見えている or テープ/リボンを直接おもちゃに巻き付けている）
+      drawToy(c, currentToy.type, animTime);
+
+      for (let i = 0; i < layers.length; i++) {
+        const ly = layers[i];
+        drawOverlayLayer(c, ly, curRadius, curBumps);
+      }
+      return;
+    }
+
+    const baseLayer = layers[lastOpaqueIdx];
+
+    // 前の層のはみ出し痕跡（隙間からちょろっと覗く紙端・テープ端）
+    if (baseLayer.peeks && baseLayer.peeks.length > 0) {
+      for (const pk of baseLayer.peeks) {
+        c.save();
+        c.rotate(pk.angle);
+        c.fillStyle = pk.color;
+        const rEdge = curRadius * 0.96;
+        const w = curRadius * pk.width;
+        const l = curRadius * pk.len;
+        c.beginPath();
+        c.moveTo(rEdge - 6, -w * 0.5);
+        c.lineTo(rEdge + l, -w * 0.3);
+        c.lineTo(rEdge + l * 0.85, w * 0.4);
+        c.lineTo(rEdge - 6, w * 0.5);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
+    }
+
+    // 不透明ベース層（箱 または 包装紙）の描画
+    c.save();
+    traceBlobPath(c, curRadius, curBumps);
+    if (baseLayer.kind === 'box') {
+      c.fillStyle = baseLayer.style.main;
+      c.fill();
+
+      c.save();
+      c.clip();
+      // 立体感のある下部シェード
+      const grad = c.createLinearGradient(0, -curRadius, 0, curRadius);
+      grad.addColorStop(0, 'rgba(255,255,255,0.18)');
+      grad.addColorStop(0.65, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, 'rgba(90,45,10,0.15)');
+      c.fillStyle = grad;
+      c.fillRect(-curRadius * 1.3, -curRadius * 1.3, curRadius * 2.6, curRadius * 2.6);
+
+      // 箱のフタの閉じ目（中の塊で少し膨らんだ曲線フラップ線）
+      c.rotate(baseLayer.angle);
+      c.strokeStyle = baseLayer.style.line;
+      c.lineWidth = Math.max(2.5, curRadius * 0.022);
+      c.beginPath();
+      c.moveTo(-curRadius * 1.2, 0);
+      c.quadraticCurveTo(0, -curRadius * 0.09, curRadius * 1.2, 0);
+      c.stroke();
+
+      // 左右フラップの控えめな段差線
+      c.strokeStyle = baseLayer.style.dark;
+      c.lineWidth = Math.max(2, curRadius * 0.014);
+      c.beginPath();
+      c.moveTo(-curRadius * 0.62, -curRadius * 1.1);
+      c.quadraticCurveTo(-curRadius * 0.56, 0, -curRadius * 0.62, curRadius * 1.1);
+      c.moveTo(curRadius * 0.62, -curRadius * 1.1);
+      c.quadraticCurveTo(curRadius * 0.56, 0, curRadius * 0.62, curRadius * 1.1);
+      c.stroke();
+      c.restore();
+
+      traceBlobPath(c, curRadius, curBumps);
+      c.strokeStyle = baseLayer.style.line;
+      c.lineWidth = Math.max(3, curRadius * 0.024);
+      c.stroke();
+
+    } else if (baseLayer.kind === 'paper') {
+      c.fillStyle = baseLayer.style.base;
+      c.fill();
+
+      c.save();
+      c.clip();
+      c.rotate(baseLayer.angle);
+      drawPaperPattern(c, baseLayer.style, curRadius);
+
+      // 包装紙の四隅からの折り畳みライン（封筒折りの重なり表現）
+      c.strokeStyle = baseLayer.style.line;
+      c.globalAlpha = 0.45;
+      c.lineWidth = Math.max(2, curRadius * 0.018);
+      c.beginPath();
+      c.moveTo(-curRadius * 1.1, -curRadius * 0.9);
+      c.lineTo(-curRadius * 0.12, 0);
+      c.lineTo(-curRadius * 1.1, curRadius * 0.9);
+      c.moveTo(curRadius * 1.1, -curRadius * 0.9);
+      c.lineTo(curRadius * 0.12, 0);
+      c.lineTo(curRadius * 1.1, curRadius * 0.9);
+      c.stroke();
+      c.globalAlpha = 1;
+
+      const grad = c.createRadialGradient(-curRadius * 0.25, -curRadius * 0.25, curRadius * 0.1, 0, 0, curRadius * 1.15);
+      grad.addColorStop(0, 'rgba(255,255,255,0.2)');
+      grad.addColorStop(0.7, 'rgba(255,255,255,0)');
+      grad.addColorStop(1, 'rgba(60,30,10,0.14)');
+      c.fillStyle = grad;
+      c.fillRect(-curRadius * 1.4, -curRadius * 1.4, curRadius * 2.8, curRadius * 2.8);
+      c.restore();
+
+      traceBlobPath(c, curRadius, curBumps);
+      c.strokeStyle = baseLayer.style.line;
+      c.lineWidth = Math.max(3, curRadius * 0.022);
+      c.stroke();
+    }
+    c.restore();
+
+    // その不透明層の上に巻かれたすべてのテープ・リボン層を順番に重ねて描画
+    for (let i = lastOpaqueIdx + 1; i < layers.length; i++) {
+      drawOverlayLayer(c, layers[i], curRadius, curBumps);
+    }
+  }
+
+  function drawOverlayLayer(c, ly, curRadius, curBumps) {
+    c.save();
+    traceBlobPath(c, curRadius * 1.02, curBumps);
+    c.clip();
+
+    if (ly.kind === 'tape') {
+      const tapeW = Math.max(22, Math.min(46, curRadius * 0.22));
+      for (const st of ly.strokes) {
+        const scaled = st.map(p => ({ x: p.x * curRadius, y: p.y * curRadius }));
+        drawTapeBand(c, scaled, tapeW, ly.style);
+      }
+    } else if (ly.kind === 'ribbon') {
+      const ribW = Math.max(18, Math.min(40, curRadius * 0.17));
+      c.save();
+      c.rotate(ly.angle);
+      c.fillStyle = ly.style.main;
+      c.fillRect(-curRadius * 1.3, -ribW * 0.5, curRadius * 2.6, ribW);
+      c.fillRect(-ribW * 0.5, -curRadius * 1.3, ribW, curRadius * 2.6);
+      c.fillStyle = ly.style.light;
+      c.fillRect(-curRadius * 1.3, -ribW * 0.2, curRadius * 2.6, ribW * 0.22);
+      c.fillRect(-ribW * 0.2, -curRadius * 1.3, ribW * 0.22, curRadius * 2.6);
+      c.restore();
+    }
+    c.restore();
+
+    // リボンのちょうちょ結びは輪郭クリップの外にもぷっくり出るよう上から描画
+    if (ly.kind === 'ribbon') {
+      const bowSize = Math.max(26, Math.min(58, curRadius * 0.28));
+      drawBow(c, ly.bowNx * curRadius, ly.bowNy * curRadius, bowSize, ly.style, ly.angle);
+    }
+  }
+
+  function drawMainBlob() {
+    if (gameState === 'STORING' && storingAnim) {
+      drawStoringBlob();
+      return;
+    }
+
+    const pos = getBlobCenterY();
+    let spawnScale = 1;
+    let spawnOffsetY = 0;
+    if (gameState === 'SPAWNING') {
+      const p = Math.min(1, currentToy.spawnT);
+      // ぽよんと弾んで登場
+      spawnScale = p < 0.7 ? (p / 0.7) * 1.12 : 1.12 - ((p - 0.7) / 0.3) * 0.12;
+      spawnOffsetY = (1 - p) * -90;
+    }
+
+    // ドラッグ中のアイテムが近づいたときの優しいハイライト輪
+    if (dragState && gameState === 'PLAYING') {
+      const dist = Math.hypot(dragState.x - pos.x, dragState.y - pos.y);
+      if (dist <= blob.radius + 105) {
+        ctx.save();
+        ctx.translate(pos.x, pos.y);
+        ctx.strokeStyle = 'rgba(255, 206, 92, 0.75)';
+        ctx.lineWidth = 5;
+        ctx.setLineDash([14, 10]);
+        ctx.lineDashOffset = -worldTime * 40;
+        ctx.beginPath();
+        ctx.arc(0, 0, blob.radius + 26, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 床の接地影
+    ctx.save();
+    const shadowY = Math.min(690, pos.y + blob.radius * 0.88 + 14);
+    ctx.fillStyle = 'rgba(110, 68, 28, 0.16)';
+    ctx.beginPath();
+    ctx.ellipse(pos.x, shadowY, blob.radius * 0.88 * spawnScale, Math.max(16, blob.radius * 0.22) * spawnScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(pos.x, pos.y + spawnOffsetY);
+
+    // 揺れ（タップ時や封印直後の重厚な揺れ）
+    let rot = 0;
+    let sx = blob.popScale * spawnScale;
+    let sy = blob.popScale * spawnScale;
+    if (blob.wobbleT > 0) {
+      const decay = blob.wobbleT;
+      const osc = Math.sin(worldTime * 26);
+      rot = osc * blob.wobbleAmp * decay * 1.8 * blob.wobbleDir;
+      sx *= 1 + osc * blob.wobbleAmp * decay * 0.55;
+      sy *= 1 - osc * blob.wobbleAmp * decay * 0.55;
+    }
+    if (paperWrapAnim) {
+      const p = paperWrapAnim.t / paperWrapAnim.dur;
+      const squeeze = Math.sin(p * Math.PI) * 0.08;
+      sx *= 1 - squeeze;
+      sy *= 1 + squeeze;
+    }
+
+    ctx.rotate(rot);
+    ctx.scale(sx, sy);
+
+    // 箱に入れてフタを閉じるアニメーション中か通常描画か
+    if (boxPackAnim) {
+      const p = Math.min(1, boxPackAnim.t / boxPackAnim.dur);
+      const rBox = boxPackAnim.nextRadius;
+      const st = boxPackAnim.style;
+
+      // 1. 開いた新しい大きな箱の内側（奥）
+      ctx.save();
+      traceBlobPath(ctx, rBox, boxPackAnim.nextBumps);
+      ctx.fillStyle = st.inner;
+      ctx.fill();
+      ctx.strokeStyle = st.line;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+
+      // 2. 今までの塊がギュウッと中に押し込まれる
+      const pushP = Math.min(1, p / 0.42);
+      const innerScale = 1 - pushP * 0.08;
+      const innerY = (1 - pushP) * -28;
+      ctx.save();
+      ctx.translate(0, innerY);
+      ctx.scale(innerScale, innerScale);
+      drawBlobLayers(ctx, blob.radius, blob.bumps, blob.layers, worldTime);
+      ctx.restore();
+
+      // 3. 箱の手前ボディと左右・上下のフタがパタン！パタン！と順番に閉じる
+      const sideClose = Math.max(0, Math.min(1, (p - 0.25) / 0.35));
+      const topClose = Math.max(0, Math.min(1, (p - 0.55) / 0.4));
+
+      ctx.save();
+      traceBlobPath(ctx, rBox, boxPackAnim.nextBumps);
+      ctx.clip();
+
+      // 左右のフタ
+      ctx.fillStyle = st.dark;
+      const sideW = rBox * 1.15 * sideClose;
+      ctx.fillRect(-rBox * 1.15, -rBox * 1.15, sideW, rBox * 2.3);
+      ctx.fillRect(rBox * 1.15 - sideW, -rBox * 1.15, sideW, rBox * 2.3);
+
+      // 上下のメインフタ
+      ctx.fillStyle = st.main;
+      const topH = rBox * 1.16 * topClose;
+      ctx.fillRect(-rBox * 1.15, -rBox * 1.15, rBox * 2.3, topH);
+      ctx.fillRect(-rBox * 1.15, rBox * 1.15 - topH, rBox * 2.3, topH);
+      ctx.restore();
+
+      // 開いている最中の外向きフラップ表現
+      if (topClose < 0.95) {
+        const openAmt = (1 - topClose) * rBox * 0.45;
+        ctx.fillStyle = st.flap;
+        ctx.strokeStyle = st.line;
+        ctx.lineWidth = 2.5;
+        drawRoundedRect(ctx, -rBox * 0.75, -rBox - openAmt, rBox * 1.5, openAmt + 8, 8);
+        ctx.fill(); ctx.stroke();
+        drawRoundedRect(ctx, -rBox * 0.75, rBox - 8, rBox * 1.5, openAmt + 8, 8);
+        ctx.fill(); ctx.stroke();
+      }
+
+    } else {
+      // 通常の塊描画
+      drawBlobLayers(ctx, blob.radius, blob.bumps, blob.layers, worldTime);
+
+      // テープをリアルタイムにぐるぐる巻いている最中の軌跡も塊上にクリップ描画
+      if (dragState && dragState.kind === 'tape' && dragState.tapeStrokes.length > 0) {
+        ctx.save();
+        traceBlobPath(ctx, blob.radius * 1.02, blob.bumps);
+        ctx.clip();
+        const tapeW = Math.max(22, Math.min(44, blob.radius * 0.22));
+        for (const st of dragState.tapeStrokes) {
+          const scaled = st.map(pt => ({ x: pt.x * blob.radius, y: pt.y * blob.radius }));
+          drawTapeBand(ctx, scaled, tapeW, dragState.style);
+        }
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+
+    // 封印完了状態なら右端にゆらゆら浮かぶ風船アイコンを表示（すぐ送ることも放置で自動送ることも可能）
+    if (gameState === 'SEALED') {
+      drawNextBalloonHint();
+    }
+  }
+
+  function drawNextBalloonHint() {
+    const bx = 956;
+    const by = 120 + Math.sin(worldTime * 2.2) * 8;
+    ctx.save();
+    ctx.translate(bx, by);
+
+    // 優しい丸背景
+    ctx.fillStyle = 'rgba(255, 252, 244, 0.85)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 40, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#E5C69E';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // 風船3つ（文字なしで「運ぶ」を表現）
+    const bCols = ['#FF7B8E', '#67C7FF', '#FFD15C'];
+    const offsets = [[-11, -6], [11, -8], [0, -14]];
+    for (let i = 0; i < 3; i++) {
+      ctx.strokeStyle = '#B89F84';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(offsets[i][0], offsets[i][1] + 10);
+      ctx.lineTo(0, 22);
+      ctx.stroke();
+
+      ctx.fillStyle = bCols[i];
+      ctx.beginPath();
+      ctx.ellipse(offsets[i][0], offsets[i][1], 10, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawStoringBlob() {
+    const a = storingAnim;
+    const p = Math.min(1, a.t / a.dur);
+    const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+
+    const cx = a.startX + (a.targetX - a.startX) * ease;
+    const cy = a.startY + (a.targetY - a.startY) * ease - Math.sin(p * Math.PI) * 90;
+    const startSize = blob.radius * 2.1;
+    const endSize = 72;
+    const curSize = startSize + (endSize - startSize) * ease;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    // 塊を運ぶカラフルな風船たち（完了近くでふわっと上に飛んで消える）
+    const balloonAlpha = Math.max(0, 1 - Math.max(0, (p - 0.75) / 0.25));
+    if (balloonAlpha > 0) {
+      ctx.save();
+      ctx.globalAlpha = balloonAlpha;
+      const bCols = ['#FF7B8E', '#FFD15C', '#68D8B3', '#70BEFF'];
+      for (let i = 0; i < 4; i++) {
+        const bx = (i - 1.5) * 24;
+        const by = -curSize * 0.48 - 38 - (i % 2) * 14;
+        ctx.strokeStyle = '#B89B7E';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, -curSize * 0.25);
+        ctx.lineTo(bx, by + 16);
+        ctx.stroke();
+
+        ctx.fillStyle = bCols[i];
+        ctx.beginPath();
+        ctx.ellipse(bx, by, 16, 20, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.drawImage(a.thumbCanvas, -curSize * 0.5, -curSize * 0.5, curSize, curSize);
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 道具トレイとドラッグ中アイテムの描画（待機中も風でめくれる・揺れる）
+  // =========================================================================
+  function drawTrayAndTools() {
+    const slideY = trayHideProgress * 180;
+    if (slideY < 175) {
+      ctx.save();
+      ctx.translate(0, slideY);
+
+      // 木の道具トレイ台座
+      ctx.fillStyle = 'rgba(115, 72, 32, 0.16)';
+      drawRoundedRect(ctx, 236, 616, 724, 138, 28);
+      ctx.fill();
+
+      ctx.fillStyle = '#E5B787';
+      drawRoundedRect(ctx, 232, 610, 724, 138, 28);
+      ctx.fill();
+      ctx.strokeStyle = '#BD8854';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      for (let i = 0; i < traySlots.length; i++) {
+        const slot = traySlots[i];
+        // くぼみマット
+        ctx.fillStyle = '#F7E3CA';
+        ctx.beginPath();
+        ctx.arc(slot.x, slot.y, 56, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#D9B186';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        const isDraggingThis = dragState && dragState.slotIndex === i;
+        ctx.save();
+        ctx.translate(slot.x, slot.y);
+        if (isDraggingThis) {
+          ctx.globalAlpha = 0.35;
+          ctx.scale(0.88, 0.88);
+        }
+        drawToolIcon(slot.kind, getStyleForSlot(slot), false);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    // 初回未操作時のみ、3秒後に文字なしの「やさしい光の移動ヒント」を表示
+    if (!hasInteracted && gameState === 'PLAYING' && idleTime > 3.0) {
+      const cycle = ((idleTime - 3.0) % 2.4) / 2.4;
+      if (cycle < 0.78) {
+        const p = cycle / 0.78;
+        const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+        const startSlot = traySlots[Math.floor((idleTime - 3.0) / 2.4) % traySlots.length];
+        const pos = getBlobCenterY();
+        const hx = startSlot.x + (pos.x - startSlot.x) * ease;
+        const hy = startSlot.y + (pos.y - startSlot.y) * ease - Math.sin(p * Math.PI) * 50;
+        const alpha = Math.sin(p * Math.PI) * 0.75;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#FFF7C2';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#FFBE42';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // ドラッグ中のアイテム本体
+    if (dragState) {
+      ctx.save();
+      ctx.translate(dragState.x, dragState.y);
+      ctx.scale(1.18, 1.18);
+      drawToolIcon(dragState.kind, dragState.style, true);
+      ctx.restore();
+    }
+  }
+
+  function drawToolIcon(kind, style, isHeld) {
+    if (kind === 'box') {
+      // 開いた箱（待機中もフタがそよ風で少しパタパタ動く）
+      const flapWave = Math.sin(worldTime * 2.6) * 4;
+      ctx.fillStyle = style.inner;
+      drawRoundedRect(ctx, -30, -20, 60, 44, 6);
+      ctx.fill();
+
+      // 左右の開いたフタ
+      ctx.fillStyle = style.flap;
+      ctx.strokeStyle = style.line;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-30, -18);
+      ctx.lineTo(-46, -26 + flapWave * 0.6);
+      ctx.lineTo(-44, 14 + flapWave * 0.6);
+      ctx.lineTo(-30, 22);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(30, -18);
+      ctx.lineTo(46, -26 - flapWave * 0.6);
+      ctx.lineTo(44, 14 - flapWave * 0.6);
+      ctx.lineTo(30, 22);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+
+      // 手前の箱面
+      ctx.fillStyle = style.main;
+      drawRoundedRect(ctx, -30, -8, 60, 34, 5);
+      ctx.fill();
+      ctx.strokeStyle = style.line;
+      ctx.stroke();
+
+    } else if (kind === 'paper') {
+      // 包装紙（待機中も風で右上の角がふわ〜っとめくれ続ける）
+      const curl = 14 + (Math.sin(worldTime * 2.2) * 0.5 + 0.5) * 14;
+      const tilt = isHeld ? Math.sin(worldTime * 8) * 0.08 : Math.sin(worldTime * 1.5) * 0.04;
+      ctx.save();
+      ctx.rotate(tilt);
+
+      const w = 64;
+      const h = 56;
+      const x0 = -w * 0.5;
+      const y0 = -h * 0.5;
+
+      // 紙の本体（右上角がめくれて欠けたポリゴン）
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x0 + w - curl, y0);
+      ctx.lineTo(x0 + w, y0 + curl);
+      ctx.lineTo(x0 + w, y0 + h);
+      ctx.lineTo(x0, y0 + h);
+      ctx.closePath();
+      ctx.fillStyle = style.base;
+      ctx.fill();
+      ctx.clip();
+      drawPaperPattern(ctx, style, 45);
+      ctx.restore();
+
+      ctx.strokeStyle = style.line;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x0 + w - curl, y0);
+      ctx.lineTo(x0 + w, y0 + curl);
+      ctx.lineTo(x0 + w, y0 + h);
+      ctx.lineTo(x0, y0 + h);
+      ctx.closePath();
+      ctx.stroke();
+
+      // 風でめくれた裏面のフラップ
+      ctx.fillStyle = style.back;
+      ctx.beginPath();
+      ctx.moveTo(x0 + w - curl, y0);
+      ctx.quadraticCurveTo(x0 + w - curl * 0.85, y0 + curl * 0.85, x0 + w - curl * 0.95, y0 + curl * 1.05);
+      ctx.quadraticCurveTo(x0 + w - curl * 0.15, y0 + curl * 0.85, x0 + w, y0 + curl);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+    } else if (kind === 'tape') {
+      // ロールテープ（引き出された先端が風でピラピラ揺れる）
+      const tipWave = Math.sin(worldTime * 3.6) * 6;
+      ctx.fillStyle = style.color;
+      ctx.strokeStyle = style.border;
+      ctx.lineWidth = 2.2;
+
+      // ぴろっと出たテープ先端
+      ctx.beginPath();
+      ctx.moveTo(8, -28);
+      ctx.quadraticCurveTo(28, -32 + tipWave * 0.5, 42, -22 + tipWave);
+      ctx.lineTo(38, -8 + tipWave);
+      ctx.quadraticCurveTo(24, -17 + tipWave * 0.5, 8, -14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // ロール本体
+      ctx.beginPath();
+      ctx.arc(-4, 2, 28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 芯の穴
+      ctx.fillStyle = '#F7E3CA';
+      ctx.beginPath();
+      ctx.arc(-4, 2, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#C9A47E';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+    } else if (kind === 'ribbon') {
+      // リボン（2本の垂れ先が風でゆらゆら揺れ続ける）
+      const w1 = Math.sin(worldTime * 2.8) * 8;
+      const w2 = Math.cos(worldTime * 2.5) * 8;
+
+      ctx.strokeStyle = style.main;
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-6, 4);
+      ctx.quadraticCurveTo(-18 + w1 * 0.5, 22, -16 + w1, 36);
+      ctx.moveTo(6, 4);
+      ctx.quadraticCurveTo(18 + w2 * 0.5, 22, 16 + w2, 36);
+      ctx.stroke();
+
+      drawBow(ctx, 0, -6, 26, style, Math.sin(worldTime * 1.8) * 0.06);
+    }
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      const ratio = 1 - p.life / p.maxLife;
+      ctx.save();
+      if (p.kind === 'confetti') {
+        ctx.globalAlpha = Math.min(1, ratio * 1.5);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size * 0.5, -p.size * 0.35, p.size, p.size * 0.7);
+      } else {
+        ctx.globalAlpha = ratio * 0.55;
+        ctx.fillStyle = '#FFFDF7';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (1.3 - ratio * 0.4), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // メインレンダリング＆メインループ (dt は必ず 0 以上に下限クランプ)
+  // =========================================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(viewScale, viewScale);
+
+    drawBackground();
+    drawFloorScraps();
+    drawCollectionShelf();
+    drawMainBlob();
+    drawTrayAndTools();
+    drawParticles();
+
+    ctx.restore();
+  }
+
+  let lastTimestamp = null;
+
+  function mainLoop(timestamp) {
+    if (lastTimestamp === null) {
+      lastTimestamp = timestamp;
+    }
+    const rawDt = (timestamp - lastTimestamp) / 1000;
+    // 初回フレームやタイムスタンプ逆転で負にならないよう必ず0以上にクランプ
+    const dt = Math.max(0, Math.min(0.05, Number.isFinite(rawDt) ? rawDt : 0));
+    lastTimestamp = timestamp;
+
+    update(dt);
+    render();
+    requestAnimationFrame(mainLoop);
+  }
+
+  resetBlobWithNewToy();
+  requestAnimationFrame(mainLoop);
+})();
+</script>
+</body>
+</html>
