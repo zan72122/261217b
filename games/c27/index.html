@@ -1,0 +1,2985 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>さいごの ぱち</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2c221e;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================
+  // Canvas & Virtual Stage Setup (1200 x 800 Landscape Stage)
+  // =========================================================
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  const STAGE_W = 1200;
+  const STAGE_H = 800;
+  let viewW = window.innerWidth;
+  let viewH = window.innerHeight;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let stageScale = 1;
+  let stageOffsetX = 0;
+  let stageOffsetY = 0;
+
+  function resize() {
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.max(1, Math.floor(viewW * dpr));
+    canvas.height = Math.max(1, Math.floor(viewH * dpr));
+    stageScale = Math.min(viewW / STAGE_W, viewH / STAGE_H);
+    stageOffsetX = (viewW - STAGE_W * stageScale) * 0.5;
+    stageOffsetY = (viewH - STAGE_H * stageScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 100));
+  resize();
+
+  function screenToStage(clientX, clientY) {
+    return {
+      x: (clientX - stageOffsetX) / stageScale,
+      y: (clientY - stageOffsetY) / stageScale
+    };
+  }
+
+  // Prevent iPad Safari bounce / zoom / context menu
+  document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+  document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // =========================================================
+  // Math & Drawing Utilities
+  // =========================================================
+  const TAU = Math.PI * 2;
+  const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const rand = (min, max) => min + Math.random() * (max - min);
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function drawEllipse(c, x, y, rx, ry, rot = 0) {
+    c.beginPath();
+    c.ellipse(x, y, Math.max(0.1, rx), Math.max(0.1, ry), rot, 0, TAU);
+  }
+
+  // =========================================================
+  // Gentle WebAudio Synthesizer (No external files, child-safe volume)
+  // =========================================================
+  const Sound = (() => {
+    let ac = null;
+    let master = null;
+    let compressor = null;
+    let noiseBuffer = null;
+    let reverbNode = null;
+    let unlocked = false;
+    let activeCrowdVoices = 0;
+    let lastTrembleSoundTime = 0;
+
+    function init() {
+      if (ac) return;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      ac = new AudioCtx();
+
+      compressor = ac.createDynamicsCompressor();
+      compressor.threshold.value = -16;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.18;
+
+      master = ac.createGain();
+      master.gain.value = 0.72; // Gentle master ceiling
+      compressor.connect(master);
+      master.connect(ac.destination);
+
+      // Create warm pink-ish filtered noise buffer (1.5 sec)
+      const len = Math.floor(ac.sampleRate * 1.5);
+      noiseBuffer = ac.createBuffer(1, len, ac.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + white * 0.029;
+        b1 = 0.985 * b1 + white * 0.032;
+        b2 = 0.950 * b2 + white * 0.048;
+        data[i] = clamp((b0 + b1 + b2 + white * 0.18) * 1.35, -1, 1);
+      }
+
+      // Create soft room impulse response for the winning "PAN!" echo
+      const revLen = Math.floor(ac.sampleRate * 0.95);
+      const revBuf = ac.createBuffer(2, revLen, ac.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const rd = revBuf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < revLen; i++) {
+          const t = i / revLen;
+          const env = Math.pow(1 - t, 3.4) * (i < 350 ? i / 350 : 1);
+          const n = (Math.random() * 2 - 1) * env;
+          lp = lp * 0.72 + n * 0.28; // Warm wooden hall damping
+          rd[i] = lp * 0.75;
+        }
+      }
+      reverbNode = ac.createConvolver();
+      reverbNode.buffer = revBuf;
+      const revGain = ac.createGain();
+      revGain.gain.value = 0.34;
+      reverbNode.connect(revGain);
+      revGain.connect(compressor);
+    }
+
+    function unlock() {
+      init();
+      if (!ac) return;
+      if (ac.state === 'suspended') {
+        ac.resume().catch(() => {});
+      }
+      if (!unlocked) {
+        try {
+          const buf = ac.createBuffer(1, 1, 22050);
+          const src = ac.createBufferSource();
+          src.buffer = buf;
+          src.connect(ac.destination);
+          src.start(0);
+          unlocked = true;
+        } catch (_) {}
+      }
+    }
+
+    function routeWithPan(node, panVal) {
+      if (ac.createStereoPanner) {
+        const panner = ac.createStereoPanner();
+        panner.pan.value = clamp(panVal, -0.85, 0.85);
+        node.connect(panner);
+        panner.connect(compressor);
+      } else {
+        node.connect(compressor);
+      }
+    }
+
+    // Soft, gentle individual crowd pat
+    function crowdClap(pan = 0, intensity = 0.7, pitchScale = 1.0) {
+      if (!ac || ac.state !== 'running' || !noiseBuffer) return;
+      if (activeCrowdVoices > 9) return;
+      const now = ac.currentTime;
+      activeCrowdVoices++;
+
+      const vol = clamp(intensity, 0.12, 1.0) * 0.042;
+
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuffer;
+      src.playbackRate.value = rand(0.92, 1.12) * pitchScale;
+
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = rand(820, 1280) * pitchScale;
+      bp.Q.value = 1.35;
+
+      const lp = ac.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 2200;
+
+      const env = ac.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(vol * 0.75, now + 0.004);
+      env.gain.exponentialRampToValueAtTime(vol * 0.35, now + 0.011);
+      env.gain.linearRampToValueAtTime(vol, now + 0.016);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.058);
+
+      src.connect(bp);
+      bp.connect(lp);
+      lp.connect(env);
+      routeWithPan(env, pan);
+
+      // Soft warm palm resonance
+      const osc = ac.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(rand(290, 380) * pitchScale, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.032);
+      const oGain = ac.createGain();
+      oGain.gain.setValueAtTime(vol * 0.35, now);
+      oGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+      osc.connect(oGain);
+      routeWithPan(oGain, pan);
+
+      const offset = rand(0, 1.2);
+      src.start(now, offset, 0.08);
+      osc.start(now);
+      osc.stop(now + 0.04);
+
+      setTimeout(() => {
+        activeCrowdVoices = Math.max(0, activeCrowdVoices - 1);
+      }, 65);
+    }
+
+    // Player's blended early clap (soft, dry, unremarkable)
+    function earlyClap() {
+      if (!ac || ac.state !== 'running' || !noiseBuffer) return;
+      const now = ac.currentTime;
+
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuffer;
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 960;
+      bp.Q.value = 1.1;
+
+      const lp = ac.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 2400;
+
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+      src.connect(bp);
+      bp.connect(lp);
+      lp.connect(g);
+      g.connect(compressor);
+      src.start(now, rand(0, 0.8), 0.1);
+
+      const osc = ac.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(260, now);
+      osc.frequency.exponentialRampToValueAtTime(135, now + 0.045);
+      const og = ac.createGain();
+      og.gain.setValueAtTime(0.075, now);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.048);
+      osc.connect(og);
+      og.connect(compressor);
+      osc.start(now);
+      osc.stop(now + 0.055);
+    }
+
+    // THE WINNING LAST CLAP: Crisp, hollow-palm "PAN!" with room echo fading into pure silence
+    function lastClap(bonus = 0) {
+      if (!ac || ac.state !== 'running' || !noiseBuffer) return;
+      const now = ac.currentTime;
+      const boost = 1 + clamp(bonus, 0, 1) * 0.16;
+
+      // 1) Crisp palm slap transient (warmly filtered so never piercing)
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuffer;
+
+      const bp = ac.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1220;
+      bp.Q.value = 0.95;
+
+      const lp = ac.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3300;
+
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.28 * boost, now + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.14 * boost, now + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+
+      src.connect(bp);
+      bp.connect(lp);
+      lp.connect(g);
+      g.connect(compressor);
+      if (reverbNode) g.connect(reverbNode);
+      src.start(now, 0.15, 0.14);
+
+      // 2) Cupped hands hollow "PON/PAN" air pop
+      const osc = ac.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(255, now);
+      osc.frequency.exponentialRampToValueAtTime(128, now + 0.065);
+
+      const og = ac.createGain();
+      og.gain.setValueAtTime(0.24 * boost, now);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+
+      osc.connect(og);
+      og.connect(compressor);
+      if (reverbNode) og.connect(reverbNode);
+      osc.start(now);
+      osc.stop(now + 0.085);
+    }
+
+    // Subtle unison head-turn rustle ("ッ") right before total silence
+    function stareSnap() {
+      if (!ac || ac.state !== 'running') return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(480, now);
+      osc.frequency.exponentialRampToValueAtTime(190, now + 0.028);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.045, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+      osc.connect(g);
+      g.connect(compressor);
+      osc.start(now);
+      osc.stop(now + 0.036);
+    }
+
+    // Cute soft blink tick in the dead silence
+    function silentBlink() {
+      if (!ac || ac.state !== 'running') return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(920, now);
+      osc.frequency.exponentialRampToValueAtTime(660, now + 0.018);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.018, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.02);
+      osc.connect(g);
+      g.connect(compressor);
+      osc.start(now);
+      osc.stop(now + 0.025);
+    }
+
+    // Subtle restless hand twitch sound ("ソワソワ")
+    function fidgetTick(urge = 0.5) {
+      if (!ac || ac.state !== 'running') return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      osc.type = 'sine';
+      const base = 360 + urge * 160;
+      osc.frequency.setValueAtTime(base, now);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.28, now + 0.038);
+      const g = ac.createGain();
+      g.gain.setValueAtTime(0.022, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+      osc.connect(g);
+      g.connect(compressor);
+      osc.start(now);
+      osc.stop(now + 0.05);
+    }
+
+    // Soft trembling pulse while holding hands back ("プルプル")
+    function tremblePulse(gaman = 0.5) {
+      if (!ac || ac.state !== 'running') return;
+      const now = ac.currentTime;
+      if (now - lastTrembleSoundTime < 0.095 - clamp(gaman, 0, 1) * 0.035) return;
+      lastTrembleSoundTime = now;
+
+      const osc = ac.createOscillator();
+      osc.type = 'sine';
+      const f = 115 + clamp(gaman, 0, 1.2) * 55 + rand(-8, 8);
+      osc.frequency.setValueAtTime(f, now);
+      const g = ac.createGain();
+      const v = 0.012 + clamp(gaman, 0, 1) * 0.018;
+      g.gain.setValueAtTime(v, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+      osc.connect(g);
+      g.connect(compressor);
+      osc.start(now);
+      osc.stop(now + 0.05);
+    }
+
+    // Warm music-box arpeggio after the silent stare succeeds
+    function celebrateChime() {
+      if (!ac || ac.state !== 'running') return;
+      const now = ac.currentTime;
+      const notes = [523.25, 659.25, 783.99, 987.77, 1046.5];
+      notes.forEach((freq, idx) => {
+        const t = now + idx * 0.085;
+        const osc = ac.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        const g = ac.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.055, t + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
+        osc.connect(g);
+        g.connect(compressor);
+        osc.start(t);
+        osc.stop(t + 0.58);
+      });
+    }
+
+    // Gentle scene-specific cue when too much silence passes and MC starts next program
+    function mcNextCue(sceneIdx) {
+      if (!ac || ac.state !== 'running') return;
+      const now = ac.currentTime;
+      const patterns = [
+        [659.25, 783.99, 1046.5],       // Birthday: bright party bell
+        [698.46, 587.33, 523.25],       // Classroom: gentle school chime
+        [440.0, 554.37, 659.25, 880.0], // Concert: warm harp chord
+        [523.25, 659.25, 783.99]        // Graduation: warm ceremonial chord
+      ];
+      const seq = patterns[sceneIdx % patterns.length];
+      seq.forEach((freq, idx) => {
+        const t = now + idx * 0.14;
+        const osc = ac.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        const g = ac.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.048, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+        osc.connect(g);
+        g.connect(compressor);
+        osc.start(t);
+        osc.stop(t + 0.48);
+      });
+    }
+
+    return {
+      unlock,
+      crowdClap,
+      earlyClap,
+      lastClap,
+      stareSnap,
+      silentBlink,
+      fidgetTick,
+      tremblePulse,
+      celebrateChime,
+      mcNextCue
+    };
+  })();
+
+  ['pointerdown', 'touchstart', 'touchend', 'mousedown'].forEach((ev) => {
+    window.addEventListener(ev, () => Sound.unlock(), { capture: true, passive: true });
+  });
+
+  // =========================================================
+  // Game State & Scene Definitions
+  // =========================================================
+  // Scenes: 0 = Birthday Party, 1 = Classroom, 2 = Concert Hall, 3 = Graduation Ceremony
+  const SCENE_COUNT = 4;
+
+  const STATE = {
+    CLAPPING: 'clapping',
+    SILENCE: 'silence',
+    MC_NEXT: 'mc_next',
+    STARE: 'stare',
+    CELEBRATE: 'celebrate',
+    TRANSITION: 'transition'
+  };
+
+  let gameState = STATE.CLAPPING;
+  let roundNumber = 0; // Increments on every success
+  let currentScene = 0;
+  let globalTime = 0;
+  let stateTimer = 0;
+  let roundTime = 0;
+  let roundDuration = 6.8;
+  let patternType = 0;
+
+  let cameraShake = 0;
+  let silenceHush = 0; // 0..1 smooth ambient hush
+  let stareIntensity = 0; // 0..1
+  let stareBlinkAnim = 0;
+  let didStareSnap = false;
+  let didStareBlink = false;
+  let transitionProgress = 0; // 0..1..0 iris/curtain wipe
+  let transitionSwapped = false;
+  let playerHasDraggedEver = false;
+
+  // Centerpiece / MC prop animation state
+  const stageProp = {
+    flipIndex: 0,
+    sparkleBurst: 0,
+    mcCueAnim: 0
+  };
+
+  // Ambient & FX particles
+  const ambientParticles = [];
+  const fxParticles = [];
+  const clapRings = [];
+  const sweatDrops = [];
+
+  for (let i = 0; i < 32; i++) {
+    ambientParticles.push({
+      x: rand(-120, STAGE_W + 120),
+      y: rand(-40, STAGE_H),
+      size: rand(3, 8),
+      speedX: rand(-18, 28),
+      speedY: rand(12, 34),
+      phase: rand(0, TAU),
+      rot: rand(0, TAU),
+      rotSpeed: rand(-1.5, 1.5)
+    });
+  }
+
+  // Balloons for Birthday scene
+  const balloons = [
+    { x: 110, y: 175, color: '#ff7b89', r: 36, phase: 0.2 },
+    { x: 185, y: 135, color: '#ffd166', r: 32, phase: 1.4 },
+    { x: 310, y: 155, color: '#6ec6ff', r: 34, phase: 2.7 },
+    { x: 890, y: 145, color: '#9be564', r: 35, phase: 0.9 },
+    { x: 1015, y: 130, color: '#c792ea', r: 33, phase: 2.1 },
+    { x: 1095, y: 180, color: '#ff9f68', r: 37, phase: 3.5 }
+  ];
+
+  // =========================================================
+  // Crowd Characters & MC Setup
+  // =========================================================
+  // Layout leaves bottom center (x: 420..780, y: 540..800) clear for player's big hands!
+  const crowdDefs = [
+    // Back Row (6 characters)
+    { id: 0, kind: 'bear',   row: 0, x: 205,  y: 356, scale: 0.88, color: '#b5764c', sub: '#f5dec9', outfit: '#5fa8d3', pitch: 0.88 },
+    { id: 1, kind: 'girlA',  row: 0, x: 355,  y: 360, scale: 0.88, color: '#fbdcc4', sub: '#6b4226', outfit: '#ff8da1', pitch: 1.12 },
+    { id: 2, kind: 'rabbit', row: 0, x: 500,  y: 356, scale: 0.88, color: '#fff5f5', sub: '#ffb5c2', outfit: '#ffd166', pitch: 1.18 },
+    { id: 3, kind: 'boyA',   row: 0, x: 705,  y: 360, scale: 0.88, color: '#f3c6a5', sub: '#3d2b24', outfit: '#7bd389', pitch: 1.04 },
+    { id: 4, kind: 'cat',    row: 0, x: 850,  y: 358, scale: 0.88, color: '#ffb36b', sub: '#fff0db', outfit: '#70a1ff', pitch: 1.15 },
+    { id: 5, kind: 'frog',   row: 0, x: 995,  y: 362, scale: 0.88, color: '#8ad879', sub: '#d8f7be', outfit: '#ff9f43', pitch: 0.98 },
+    // Front Left (2 characters)
+    { id: 6, kind: 'dog',    row: 1, x: 155,  y: 488, scale: 1.02, color: '#eac086', sub: '#a66e38', outfit: '#54a0ff', pitch: 0.94 },
+    { id: 7, kind: 'girlB',  row: 1, x: 310,  y: 492, scale: 1.00, color: '#ffe0c8', sub: '#2f2933', outfit: '#ff6b6b', pitch: 1.14 },
+    // Front Right (2 characters)
+    { id: 8, kind: 'panda',  row: 1, x: 895,  y: 488, scale: 1.02, color: '#ffffff', sub: '#33363f', outfit: '#48dbfb', pitch: 0.91 },
+    { id: 9, kind: 'chick',  row: 1, x: 1045, y: 500, scale: 0.98, color: '#ffe066', sub: '#ff922b', outfit: '#ff8787', pitch: 1.28 }
+  ];
+
+  const crowd = crowdDefs.map((d, idx) => ({
+    ...d,
+    pan: clamp((d.x - STAGE_W * 0.5) / (STAGE_W * 0.5), -0.85, 0.85),
+    clapTimer: rand(0.03, 0.24),
+    clapAnim: 0,       // 1 -> 0 right after hands strike together
+    handsUp: 1,        // 1 = raised clapping position, 0 = resting down
+    stopThreshold: 0.06 + (idx % 5) * 0.045,
+    blinkTimer: rand(1.2, 4.5),
+    blinkDur: 0,
+    bobPhase: rand(0, TAU),
+    recoil: 0,
+    tailQueue: []      // Scheduled deterministic final pats
+  }));
+
+  const mc = {
+    x: 648,
+    y: 454,
+    scale: 1.04,
+    pan: 0.08,
+    clapTimer: 0.14,
+    clapAnim: 0,
+    handsUp: 1,
+    blinkTimer: 2.5,
+    blinkDur: 0,
+    bobPhase: 1.1,
+    recoil: 0
+  };
+
+  // =========================================================
+  // Player's Foreground Hands State
+  // =========================================================
+  const playerHands = {
+    baseX: 600,
+    baseY: 695,
+    urge: 0,            // 0..1 fidgeting creeping upward ("ソワソワ")
+    twitchAnim: 0,      // sharp little involuntary twitches
+    nextTwitchTime: 0,
+    fidgetWaves: [],    // [{ start, end, speed }]
+    isHolding: false,   // currently dragged down to hold back
+    pullY: 0,           // 0..72 downward pull offset
+    gaman: 0,           // 0..1.2 trembling intensity ("プルプル")
+    storedGaman: 0,     // preserved endurance bonus for the final clap
+    calmTimer: 0,       // grace period right after releasing a hold
+    clapAnim: 0,        // 1..0 clap strike animation
+    isWinningPose: false, // keeps hands clasped proudly during STARE!
+    cooldown: 0,        // recovery time after an early clap
+    recentClapTimes: [],
+    lastClapStageTime: -10
+  };
+
+  let lastCrowdClapTime = 0;
+
+  // =========================================================
+  // Round & Applause Stopping Patterns Setup
+  // =========================================================
+  function setupRound(keepSameScene = false) {
+    if (!keepSameScene) {
+      currentScene = roundNumber % SCENE_COUNT;
+    }
+    // Pattern varies by scene, and remixes slightly after first full cycle
+    patternType = (roundNumber < 4) ? currentScene : ((currentScene + Math.floor(roundNumber / 4)) % 4);
+
+    gameState = STATE.CLAPPING;
+    stateTimer = 0;
+    roundTime = 0;
+    didStareSnap = false;
+    didStareBlink = false;
+    stareIntensity = 0;
+    stareBlinkAnim = 0;
+    playerHands.isWinningPose = false;
+    playerHands.clapAnim = 0;
+    playerHands.urge = 0;
+    playerHands.gaman = 0;
+    playerHands.storedGaman = 0;
+    playerHands.calmTimer = 0;
+    playerHands.cooldown = 0;
+    playerHands.recentClapTimes = [];
+
+    // Configure distinct stopping patterns & fidget schedules
+    if (patternType === 0) {
+      // Pattern 0 (Birthday): Smooth, natural slowdown with 2 gentle final pats
+      roundDuration = 6.6;
+      playerHands.fidgetWaves = [
+        { start: 2.0, end: 4.8, rate: 0.56 }
+      ];
+      assignTailPats([
+        { charIdx: 2, time: 5.55, vol: 0.35 },
+        { charIdx: 6, time: 5.95, vol: 0.25 },
+        { charIdx: 0, time: 6.35, vol: 0.18 }
+      ], 5.35);
+    } else if (patternType === 1) {
+      // Pattern 1 (Classroom): Everyone stops, then cheeky front-row Frog/Chick does two quick extra pats!
+      roundDuration = 7.1;
+      playerHands.fidgetWaves = [
+        { start: 1.6, end: 3.6, rate: 0.58 },
+        { start: 4.1, end: 6.1, rate: 0.62 }
+      ];
+      const straggler = (roundNumber % 2 === 0) ? 5 : 9; // Frog or Chick
+      assignTailPats([
+        { charIdx: 1, time: 5.25, vol: 0.32 },
+        { charIdx: 7, time: 5.55, vol: 0.24 },
+        { charIdx: straggler, time: 6.28, vol: 0.34 },
+        { charIdx: straggler, time: 6.62, vol: 0.26 }
+      ], 5.15);
+    } else if (patternType === 2) {
+      // Pattern 2 (Concert Hall): False fade mid-way -> brief encore swell -> crisp concert stop!
+      roundDuration = 8.0;
+      playerHands.fidgetWaves = [
+        { start: 2.5, end: 4.5, rate: 0.64 }, // Fidgets right during the false fade!
+        { start: 5.4, end: 7.2, rate: 0.58 }
+      ];
+      assignTailPats([
+        { charIdx: 4, time: 7.10, vol: 0.34 },
+        { charIdx: 8, time: 7.45, vol: 0.24 },
+        { charIdx: 2, time: 7.75, vol: 0.17 }
+      ], 6.95);
+    } else {
+      // Pattern 3 (Graduation): Dignified slow tempo, stretching out into slow hesitant final single pats
+      roundDuration = 8.6;
+      playerHands.fidgetWaves = [
+        { start: 1.8, end: 4.2, rate: 0.56 },
+        { start: 4.7, end: 7.6, rate: 0.65 }
+      ];
+      assignTailPats([
+        { charIdx: 3, time: 6.55, vol: 0.36 },
+        { charIdx: 8, time: 7.30, vol: 0.26 },
+        { charIdx: 0, time: 8.15, vol: 0.18 }
+      ], 6.25);
+    }
+
+    crowd.forEach((c, idx) => {
+      c.handsUp = 1;
+      c.clapAnim = rand(0, 0.5);
+      c.clapTimer = rand(0.02, 0.22);
+      c.stopThreshold = 0.08 + ((idx * 3) % 7) * 0.038;
+      c.recoil = 0;
+    });
+    mc.handsUp = 1;
+    mc.clapTimer = 0.12;
+    mc.recoil = 0;
+    lastCrowdClapTime = globalTime;
+  }
+
+  function assignTailPats(pats, cutoffTime) {
+    crowd.forEach((c) => {
+      c.tailQueue = [];
+      c.cutoffTime = cutoffTime - rand(0, 0.45);
+    });
+    pats.forEach((p) => {
+      const ch = crowd[p.charIdx];
+      ch.tailQueue.push({ time: p.time, vol: p.vol, fired: false });
+      ch.cutoffTime = Math.min(ch.cutoffTime, cutoffTime - 0.1);
+    });
+  }
+
+  // Compute applause energy curve (1.0 -> 0.0) for each stopping pattern
+  function getApplauseEnergy(t) {
+    if (patternType === 0) {
+      // Smooth ease-out deceleration
+      const p = clamp(t / 5.4, 0, 1);
+      return Math.pow(1 - p, 1.45);
+    } else if (patternType === 1) {
+      // Classroom brisk drop before straggler
+      const p = clamp(t / 5.2, 0, 1);
+      return Math.pow(1 - p, 1.35);
+    } else if (patternType === 2) {
+      // Concert Hall: fade down around 3.6s, swell back at 5.0s, then fade to 0 by 7.0s
+      if (t < 3.6) {
+        return lerp(1.0, 0.22, Math.pow(t / 3.6, 1.3));
+      } else if (t < 4.9) {
+        const s = (t - 3.6) / 1.3;
+        return lerp(0.22, 0.82, Math.sin(s * Math.PI * 0.5));
+      } else {
+        const p = clamp((t - 4.9) / 2.1, 0, 1);
+        return 0.82 * Math.pow(1 - p, 1.5);
+      }
+    } else {
+      // Graduation: steady ceremonial deceleration
+      const p = clamp(t / 6.3, 0, 1);
+      return Math.pow(1 - p, 1.25) * 0.92;
+    }
+  }
+
+  // =========================================================
+  // Touch / Pointer Input (Tap & Drag-Down Only)
+  // =========================================================
+  const pointer = {
+    id: null,
+    downX: 0,
+    downY: 0,
+    curX: 0,
+    curY: 0,
+    downTime: 0,
+    isDraggingHold: false
+  };
+
+  function onPointerDown(e) {
+    Sound.unlock();
+    if (pointer.id !== null) return;
+
+    const pt = screenToStage(e.clientX, e.clientY);
+    pointer.id = e.pointerId;
+    pointer.downX = pt.x;
+    pointer.downY = pt.y;
+    pointer.curX = pt.x;
+    pointer.curY = pt.y;
+    pointer.downTime = performance.now();
+    pointer.isDraggingHold = false;
+
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch (_) {}
+
+    // During SILENCE, tapping triggers THE LAST CLAP immediately with zero latency!
+    if (gameState === STATE.SILENCE) {
+      triggerPlayerClap();
+      pointer.id = null;
+      return;
+    }
+  }
+
+  function onPointerMove(e) {
+    if (pointer.id === null || e.pointerId !== pointer.id) return;
+    const pt = screenToStage(e.clientX, e.clientY);
+    pointer.curX = pt.x;
+    pointer.curY = pt.y;
+
+    const dy = pointer.curY - pointer.downY;
+
+    if (gameState === STATE.CLAPPING || gameState === STATE.SILENCE) {
+      // Dragging downward holds the fidgeting hands back!
+      if (!pointer.isDraggingHold && dy > 15) {
+        pointer.isDraggingHold = true;
+        playerHands.isHolding = true;
+        playerHasDraggedEver = true;
+      }
+      if (pointer.isDraggingHold) {
+        playerHands.isHolding = true;
+        playerHands.pullY = clamp(16 + dy * 0.55, 16, 72);
+      }
+    }
+  }
+
+  function onPointerUpOrCancel(e) {
+    if (pointer.id === null || e.pointerId !== pointer.id) return;
+    const heldMs = performance.now() - pointer.downTime;
+    const dy = pointer.curY - pointer.downY;
+    const wasHolding = pointer.isDraggingHold || playerHands.isHolding;
+
+    pointer.id = null;
+    pointer.isDraggingHold = false;
+
+    if (wasHolding) {
+      // Release the restrained hands smoothly without firing an accidental clap
+      playerHands.isHolding = false;
+      playerHands.calmTimer = 1.15;
+      playerHands.urge = Math.min(playerHands.urge, 0.12);
+      return;
+    }
+
+    // Quick tap during CLAPPING or SILENCE triggers a clap
+    if ((gameState === STATE.CLAPPING || gameState === STATE.SILENCE) && heldMs < 350 && dy <= 18) {
+      triggerPlayerClap();
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onPointerMove);
+  canvas.addEventListener('pointerup', onPointerUpOrCancel);
+  canvas.addEventListener('pointercancel', onPointerUpOrCancel);
+  window.addEventListener('blur', () => {
+    pointer.id = null;
+    pointer.isDraggingHold = false;
+    playerHands.isHolding = false;
+  });
+
+  // =========================================================
+  // Player Clap Evaluation (Early Blended vs. THE LAST CLAP!)
+  // =========================================================
+  function triggerPlayerClap(isAutoFidget = false) {
+    if (gameState !== STATE.CLAPPING && gameState !== STATE.SILENCE) return;
+    if (playerHands.cooldown > 0 && !isAutoFidget) return;
+
+    // Clean recent clap history (within last 1.2s) for anti-mash check
+    playerHands.recentClapTimes = playerHands.recentClapTimes.filter((t) => globalTime - t < 1.2);
+    const rapidMashCount = playerHands.recentClapTimes.length;
+    const timeSincePlayerClap = globalTime - playerHands.lastClapStageTime;
+    const timeSinceCrowdClap = globalTime - lastCrowdClapTime;
+
+    // Check if the room is truly in quiet stillness right after everyone stopped
+    const roomTrulyQuiet =
+      !isAutoFidget &&
+      gameState === STATE.SILENCE &&
+      timeSinceCrowdClap >= 0.08 &&
+      (rapidMashCount < 3 || timeSincePlayerClap >= 0.32);
+
+    playerHands.recentClapTimes.push(globalTime);
+    playerHands.lastClapStageTime = globalTime;
+
+    if (roomTrulyQuiet) {
+      // =====================================================
+      // SUCCESS!! "パンッ！" -> Everyone stares silently ("ジロッ")
+      // =====================================================
+      gameState = STATE.STARE;
+      stateTimer = 0;
+      didStareSnap = false;
+      didStareBlink = false;
+
+      playerHands.isHolding = false;
+      playerHands.pullY = 0;
+      playerHands.urge = 0;
+      playerHands.clapAnim = 1.0;
+      playerHands.isWinningPose = true;
+
+      const bonus = clamp(playerHands.storedGaman, 0, 1);
+      Sound.lastClap(bonus);
+      cameraShake = 6 + bonus * 4;
+
+      // Crisp impact rings & golden radial burst
+      const hx = playerHands.baseX;
+      const hy = playerHands.baseY - 28;
+      clapRings.push({ x: hx, y: hy, r: 24, maxR: 260 + bonus * 90, alpha: 1, width: 10, color: '#fff4c2' });
+      clapRings.push({ x: hx, y: hy, r: 12, maxR: 165 + bonus * 50, alpha: 0.9, width: 6, color: '#ffd166' });
+
+      const burstCount = 14 + Math.floor(bonus * 8);
+      for (let i = 0; i < burstCount; i++) {
+        const ang = (i / burstCount) * TAU + rand(-0.08, 0.08);
+        const spd = rand(220, 420) * (1 + bonus * 0.25);
+        fxParticles.push({
+          kind: 'spike',
+          x: hx + Math.cos(ang) * 26,
+          y: hy + Math.sin(ang) * 20,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          ang,
+          life: 0.34,
+          maxLife: 0.34,
+          size: rand(16, 28),
+          color: i % 2 === 0 ? '#fff9db' : '#ffd43b'
+        });
+      }
+    } else {
+      // =====================================================
+      // Early / Blended Clap: mixes harmlessly into crowd noise
+      // =====================================================
+      playerHands.clapAnim = 0.78;
+      playerHands.cooldown = 0.44;
+      playerHands.urge = 0;
+      Sound.earlyClap();
+
+      const hx = playerHands.baseX;
+      const hy = playerHands.baseY - 12 - playerHands.urge * 35;
+      clapRings.push({ x: hx, y: hy, r: 14, maxR: 76, alpha: 0.55, width: 4, color: '#ffffff' });
+      for (let i = 0; i < 5; i++) {
+        const ang = rand(0, TAU);
+        fxParticles.push({
+          kind: 'puff',
+          x: hx + Math.cos(ang) * 18,
+          y: hy + Math.sin(ang) * 12,
+          vx: Math.cos(ang) * rand(50, 110),
+          vy: Math.sin(ang) * rand(40, 90) - 20,
+          life: 0.26,
+          maxLife: 0.26,
+          size: rand(7, 12),
+          color: '#ffffff'
+        });
+      }
+    }
+  }
+
+  // =========================================================
+  // Main Simulation Update Loop
+  // =========================================================
+  function update(dt) {
+    globalTime += dt;
+    stateTimer += dt;
+    cameraShake = Math.max(0, cameraShake - dt * 28);
+
+    // If pointer is held still down on lower area during CLAPPING for > 210ms, smoothly engage hold!
+    if (
+      pointer.id !== null &&
+      !pointer.isDraggingHold &&
+      gameState === STATE.CLAPPING &&
+      pointer.downY > 380 &&
+      performance.now() - pointer.downTime > 210
+    ) {
+      pointer.isDraggingHold = true;
+      playerHands.isHolding = true;
+      playerHands.pullY = Math.max(playerHands.pullY, 24);
+    }
+
+    // Update ambient hush & stare intensity
+    const targetHush = (gameState === STATE.SILENCE || gameState === STATE.STARE) ? 1 : 0;
+    silenceHush = lerp(silenceHush, targetHush, clamp(dt * 4.5, 0, 1));
+
+    // Update character blinking & recoil decay
+    const updateBlink = (ch) => {
+      ch.recoil = Math.max(0, ch.recoil - dt * 6.5);
+      ch.clapAnim = Math.max(0, ch.clapAnim - dt * 4.8);
+      if (gameState !== STATE.STARE) {
+        ch.blinkTimer -= dt;
+        if (ch.blinkTimer <= 0) {
+          ch.blinkDur = 0.13;
+          ch.blinkTimer = rand(2.0, 5.2);
+        }
+        if (ch.blinkDur > 0) ch.blinkDur = Math.max(0, ch.blinkDur - dt);
+      } else {
+        ch.blinkDur = 0;
+      }
+    };
+    crowd.forEach(updateBlink);
+    updateBlink(mc);
+
+    stageProp.sparkleBurst = Math.max(0, stageProp.sparkleBurst - dt * 1.4);
+    stageProp.mcCueAnim = Math.max(0, stageProp.mcCueAnim - dt * 1.2);
+
+    // ---------------------------------------------------------
+    // State Machine
+    // ---------------------------------------------------------
+    if (gameState === STATE.CLAPPING) {
+      roundTime += dt;
+      const energy = getApplauseEnergy(roundTime);
+      const tempoSlowdown = (patternType === 3) ? 1.25 : 1.0;
+
+      // Update each crowd member's clapping
+      let anyStillActive = false;
+
+      crowd.forEach((c) => {
+        const hasPendingTail = c.tailQueue.some((tp) => !tp.fired);
+        const activeStochastic = roundTime < c.cutoffTime && energy > c.stopThreshold;
+
+        if (activeStochastic) {
+          anyStillActive = true;
+          c.handsUp = lerp(c.handsUp, 1, clamp(dt * 8, 0, 1));
+          c.clapTimer -= dt;
+          if (c.clapTimer <= 0) {
+            c.clapAnim = 1.0;
+            lastCrowdClapTime = globalTime;
+            Sound.crowdClap(c.pan, energy * rand(0.78, 1.05), c.pitch);
+            const baseGap = (0.17 + (1 - energy) * 0.38) * tempoSlowdown;
+            c.clapTimer = baseGap + rand(0.0, 0.11);
+          }
+        } else if (hasPendingTail) {
+          anyStillActive = true;
+          // Keep hands raised visibly so the child sees this character isn't done yet!
+          c.handsUp = lerp(c.handsUp, 1, clamp(dt * 8, 0, 1));
+          c.tailQueue.forEach((tp) => {
+            if (!tp.fired && roundTime >= tp.time) {
+              tp.fired = true;
+              c.clapAnim = 1.0;
+              lastCrowdClapTime = globalTime;
+              Sound.crowdClap(c.pan, tp.vol, c.pitch);
+            }
+          });
+        } else {
+          // Lower hands smoothly to resting lap position once finished
+          if (c.clapAnim < 0.25) {
+            c.handsUp = lerp(c.handsUp, 0, clamp(dt * 6.5, 0, 1));
+          } else {
+            anyStillActive = true;
+          }
+        }
+      });
+
+      // Update MC clapping / conducting during applause
+      if (energy > 0.16 && roundTime < roundDuration - 1.1) {
+        mc.handsUp = lerp(mc.handsUp, 1, clamp(dt * 8, 0, 1));
+        mc.clapTimer -= dt;
+        if (mc.clapTimer <= 0) {
+          mc.clapAnim = 1.0;
+          if (currentScene !== 2) {
+            // In Concert Hall, Penguin conducts silently with baton; others clap softly
+            lastCrowdClapTime = globalTime;
+            Sound.crowdClap(mc.pan, energy * 0.7, 0.92);
+          }
+          mc.clapTimer = (0.20 + (1 - energy) * 0.34) * tempoSlowdown + rand(0, 0.08);
+        }
+      } else {
+        mc.handsUp = lerp(mc.handsUp, 0, clamp(dt * 6.5, 0, 1));
+      }
+
+      // Check if EVERYONE has completely stopped clapping and lowered their hands
+      const allHandsDown = crowd.every((c) => c.handsUp < 0.14 && c.clapAnim < 0.05) && mc.handsUp < 0.14;
+      if (!anyStillActive && roundTime >= roundDuration - 0.1 && allHandsDown && (globalTime - lastCrowdClapTime) >= 0.09) {
+        gameState = STATE.SILENCE;
+        stateTimer = 0;
+        // Settle any active fidget wave so silence belongs purely to the player
+        playerHands.urge = Math.min(playerHands.urge, 0.15);
+      }
+
+      // Update Fidgeting ("ソワソワ") & Holding Back ("我慢" / "プルプル")
+      updatePlayerHandsFidget(dt, true);
+
+    } else if (gameState === STATE.SILENCE) {
+      crowd.forEach((c) => { c.handsUp = lerp(c.handsUp, 0, clamp(dt * 8, 0, 1)); });
+      mc.handsUp = lerp(mc.handsUp, 0, clamp(dt * 8, 0, 1));
+      updatePlayerHandsFidget(dt, false);
+
+      // Give slightly extra grace time if the child was holding down when silence began
+      const silenceLimit = playerHands.isHolding ? 2.95 : 2.40;
+      if (stateTimer >= silenceLimit) {
+        // Too much time passed in silence -> MC cheerfully starts next program!
+        gameState = STATE.MC_NEXT;
+        stateTimer = 0;
+        stageProp.mcCueAnim = 1.0;
+        stageProp.sparkleBurst = 1.0;
+        stageProp.flipIndex = (stageProp.flipIndex + 1) % 3;
+        Sound.mcNextCue(currentScene);
+        spawnMcProgramParticles();
+      }
+
+    } else if (gameState === STATE.MC_NEXT) {
+      playerHands.urge = lerp(playerHands.urge, 0, clamp(dt * 6, 0, 1));
+      playerHands.gaman = lerp(playerHands.gaman, 0, clamp(dt * 5, 0, 1));
+      if (!playerHands.isHolding) {
+        playerHands.pullY = lerp(playerHands.pullY, 0, clamp(dt * 8, 0, 1));
+      }
+      if (stateTimer >= 1.75) {
+        // Seamlessly begin another applause cycle in the same scene (zero penalty!)
+        setupRound(true);
+      }
+
+    } else if (gameState === STATE.STARE) {
+      // 0.08s after "PAN!", EVERYONE jumps slightly and snaps their eyes directly at the player!
+      if (!didStareSnap && stateTimer >= 0.075) {
+        didStareSnap = true;
+        stareIntensity = 1;
+        Sound.stareSnap();
+        crowd.forEach((c) => { c.recoil = 1.0; c.handsUp = 0; });
+        mc.recoil = 1.0;
+        mc.handsUp = 0;
+      }
+
+      // Synchronized silent blink mid-stare for maximum deadpan comedy
+      if (!didStareBlink && stateTimer >= 1.25) {
+        didStareBlink = true;
+        stareBlinkAnim = 1.0;
+        Sound.silentBlink();
+      }
+      if (stareBlinkAnim > 0) {
+        stareBlinkAnim = Math.max(0, stareBlinkAnim - dt * 7.5);
+      }
+
+      if (stateTimer >= 2.25) {
+        gameState = STATE.CELEBRATE;
+        stateTimer = 0;
+        playerHands.isWinningPose = false;
+        Sound.celebrateChime();
+        spawnCelebrationParticles();
+      }
+
+    } else if (gameState === STATE.CELEBRATE) {
+      stareIntensity = lerp(stareIntensity, 0, clamp(dt * 6, 0, 1));
+      if (stateTimer >= 1.25) {
+        gameState = STATE.TRANSITION;
+        stateTimer = 0;
+        transitionSwapped = false;
+      }
+
+    } else if (gameState === STATE.TRANSITION) {
+      const dur = 0.96;
+      const half = dur * 0.5;
+      if (stateTimer < half) {
+        transitionProgress = stateTimer / half;
+      } else {
+        if (!transitionSwapped) {
+          transitionSwapped = true;
+          roundNumber++;
+          setupRound(false);
+          // Stay in TRANSITION while opening the iris on the new living room!
+          gameState = STATE.TRANSITION;
+          stateTimer = half;
+        }
+        transitionProgress = Math.max(0, 1 - (stateTimer - half) / half);
+        // Let the new scene already clap softly behind the opening curtain!
+        roundTime += dt * 0.5;
+      }
+      if (stateTimer >= dur) {
+        transitionProgress = 0;
+        gameState = STATE.CLAPPING;
+        stateTimer = 0;
+      }
+    }
+
+    // Decay hand animations
+    playerHands.cooldown = Math.max(0, playerHands.cooldown - dt);
+    playerHands.clapAnim = Math.max(0, playerHands.clapAnim - dt * (playerHands.isWinningPose ? 2.4 : 4.2));
+    playerHands.twitchAnim = Math.max(0, playerHands.twitchAnim - dt * 7.5);
+    if (!playerHands.isHolding) {
+      playerHands.pullY = lerp(playerHands.pullY, 0, clamp(dt * 11, 0, 1));
+    }
+
+    // Update ambient & FX particles
+    updateParticles(dt);
+  }
+
+  function updatePlayerHandsFidget(dt, allowNewUrge) {
+    if (playerHands.calmTimer > 0) {
+      playerHands.calmTimer = Math.max(0, playerHands.calmTimer - dt);
+    }
+
+    // Check if an active fidget wave is pushing the hands to clap on their own
+    let activeWaveRate = 0;
+    if (allowNewUrge && playerHands.cooldown <= 0) {
+      for (let i = 0; i < playerHands.fidgetWaves.length; i++) {
+        const w = playerHands.fidgetWaves[i];
+        if (roundTime >= w.start && roundTime <= w.end) {
+          activeWaveRate = w.rate;
+          break;
+        }
+      }
+    }
+
+    if (playerHands.isHolding) {
+      // Holding down suppresses auto-clap and builds trembling endurance ("プルプル")!
+      const resistLoad = activeWaveRate > 0 ? 0.68 : 0.34;
+      playerHands.gaman = clamp(playerHands.gaman + dt * resistLoad, 0, 1.25);
+      playerHands.storedGaman = Math.max(playerHands.storedGaman, clamp(playerHands.gaman, 0, 1));
+      playerHands.urge = lerp(playerHands.urge, activeWaveRate > 0 ? 0.32 : 0.05, clamp(dt * 4, 0, 1));
+
+      Sound.tremblePulse(playerHands.gaman);
+
+      // Pop cute little sweat droplets as trembling intensifies
+      if (Math.random() < dt * (2.5 + playerHands.gaman * 8.5)) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        sweatDrops.push({
+          x: playerHands.baseX + side * rand(95, 145),
+          y: playerHands.baseY + playerHands.pullY * 0.5 - rand(10, 45),
+          vx: side * rand(65, 135),
+          vy: rand(-150, -85),
+          life: 0.48,
+          maxLife: 0.48,
+          size: rand(6, 10)
+        });
+      }
+    } else {
+      // Not holding down
+      playerHands.gaman = lerp(playerHands.gaman, 0, clamp(dt * 3.8, 0, 1));
+
+      if (activeWaveRate > 0 && playerHands.calmTimer <= 0) {
+        playerHands.urge += dt * activeWaveRate;
+
+        // Periodic involuntary nervous twitches ("ぴくっ、ぴくっ")
+        if (playerHands.urge > 0.22 && globalTime >= playerHands.nextTwitchTime) {
+          playerHands.twitchAnim = 1.0;
+          playerHands.nextTwitchTime = globalTime + lerp(0.42, 0.17, clamp(playerHands.urge, 0, 1));
+          Sound.fidgetTick(playerHands.urge);
+
+          if (playerHands.urge > 0.52) {
+            const side = Math.random() < 0.5 ? -1 : 1;
+            sweatDrops.push({
+              x: playerHands.baseX + side * 110,
+              y: playerHands.baseY - playerHands.urge * 40 - 25,
+              vx: side * rand(45, 90),
+              vy: rand(-110, -65),
+              life: 0.42,
+              maxLife: 0.42,
+              size: 7
+            });
+          }
+        }
+
+        // Couldn't hold it back! Hands clap on their own during crowd applause
+        if (playerHands.urge >= 1.0 && gameState === STATE.CLAPPING) {
+          playerHands.urge = 0;
+          playerHands.calmTimer = 1.4;
+          triggerPlayerClap(true);
+        }
+      } else {
+        playerHands.urge = lerp(playerHands.urge, 0, clamp(dt * 4.2, 0, 1));
+      }
+    }
+  }
+
+  function spawnCelebrationParticles() {
+    const colors = ['#ffd166', '#ff8fab', '#70d6ff', '#9be564', '#cdb4db', '#fff3b0'];
+    for (let i = 0; i < 36; i++) {
+      fxParticles.push({
+        kind: 'star',
+        x: rand(140, STAGE_W - 140),
+        y: rand(220, 520),
+        vx: rand(-55, 55),
+        vy: rand(-130, -45),
+        rot: rand(0, TAU),
+        vrot: rand(-3, 3),
+        life: rand(0.9, 1.35),
+        maxLife: 1.35,
+        size: rand(9, 16),
+        color: colors[i % colors.length]
+      });
+    }
+  }
+
+  function spawnMcProgramParticles() {
+    for (let i = 0; i < 16; i++) {
+      const ang = rand(-Math.PI, 0);
+      fxParticles.push({
+        kind: 'star',
+        x: mc.x + rand(-40, 40),
+        y: mc.y - 75,
+        vx: Math.cos(ang) * rand(40, 110),
+        vy: Math.sin(ang) * rand(50, 120) - 20,
+        rot: rand(0, TAU),
+        vrot: rand(-3, 3),
+        life: 0.85,
+        maxLife: 0.85,
+        size: rand(8, 13),
+        color: '#ffd166'
+      });
+    }
+  }
+
+  function updateParticles(dt) {
+    const freezeFactor = (gameState === STATE.STARE) ? 0.15 : 1.0;
+
+    for (let i = 0; i < ambientParticles.length; i++) {
+      const p = ambientParticles[i];
+      p.x += (p.speedX + Math.sin(globalTime * 1.3 + p.phase) * 14) * dt * freezeFactor;
+      p.y += p.speedY * dt * freezeFactor;
+      p.rot += p.rotSpeed * dt * freezeFactor;
+      if (p.y > STAGE_H + 40) {
+        p.y = -30;
+        p.x = rand(-100, STAGE_W + 100);
+      }
+      if (p.x > STAGE_W + 140) p.x = -120;
+      if (p.x < -140) p.x = STAGE_W + 120;
+    }
+
+    for (let i = clapRings.length - 1; i >= 0; i--) {
+      const r = clapRings[i];
+      r.r = lerp(r.r, r.maxR, clamp(dt * 11, 0, 1));
+      r.alpha -= dt * 2.7;
+      if (r.alpha <= 0) clapRings.splice(i, 1);
+    }
+
+    for (let i = fxParticles.length - 1; i >= 0; i--) {
+      const p = fxParticles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        fxParticles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.kind === 'star') {
+        p.vy += 65 * dt;
+        p.rot += p.vrot * dt;
+      } else {
+        p.vx *= 0.9;
+        p.vy *= 0.9;
+      }
+    }
+
+    for (let i = sweatDrops.length - 1; i >= 0; i--) {
+      const s = sweatDrops[i];
+      s.life -= dt;
+      if (s.life <= 0) {
+        sweatDrops.splice(i, 1);
+        continue;
+      }
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vy += 420 * dt;
+    }
+  }
+
+  // =========================================================
+  // Scene Rendering: 4 Living Rooms (Zero Text / Zero Numbers!)
+  // =========================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Transform into 1200x800 virtual landscape stage centered on viewport,
+    // while allowing backgrounds to bleed seamlessly to physical screen edges.
+    ctx.translate(stageOffsetX, stageOffsetY);
+    ctx.scale(stageScale, stageScale);
+
+    if (cameraShake > 0.1) {
+      ctx.translate(rand(-cameraShake, cameraShake), rand(-cameraShake, cameraShake));
+    }
+
+    const bleedX = Math.ceil((viewW / stageScale - STAGE_W) * 0.5) + 40;
+    const bleedY = Math.ceil((viewH / stageScale - STAGE_H) * 0.5) + 40;
+    const isStaring = gameState === STATE.STARE && didStareSnap;
+
+    // 1. Background Room & Dynamic Window Light
+    if (currentScene === 0) {
+      drawBirthdayRoom(bleedX, bleedY, isStaring);
+    } else if (currentScene === 1) {
+      drawClassroom(bleedX, bleedY, isStaring);
+    } else if (currentScene === 2) {
+      drawConcertHall(bleedX, bleedY, isStaring);
+    } else {
+      drawGraduationHall(bleedX, bleedY, isStaring);
+    }
+
+    // 2. Back Row Crowd (6 characters)
+    for (let i = 0; i < 6; i++) {
+      drawCharacter(crowd[i], isStaring);
+    }
+
+    // 3. Scene Centerpiece Table / Stage Prop & MC
+    drawSceneCenterpiece(currentScene);
+    drawMC(isStaring);
+
+    // 4. Front Row Left & Right Crowd (4 characters)
+    for (let i = 6; i < crowd.length; i++) {
+      drawCharacter(crowd[i], isStaring);
+    }
+
+    // 5. Floating Ambient Petals / Sunbeam Dust Motes
+    drawAmbientParticles(currentScene);
+
+    // 6. Subtle Hush Vignette during the Silent Stare
+    if (isStaring) {
+      const grad = ctx.createRadialGradient(600, 460, 220, 600, 460, 820);
+      grad.addColorStop(0, 'rgba(255, 252, 240, 0)');
+      grad.addColorStop(1, 'rgba(35, 28, 42, 0.16)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(-bleedX, -bleedY, STAGE_W + bleedX * 2, STAGE_H + bleedY * 2);
+    }
+
+    // 7. FX Rings & Particles
+    drawFxLayer();
+
+    // 8. Player's Big Foreground Hands
+    drawPlayerHands();
+
+    // 9. Smooth Iris Curtain Transition Between Rounds
+    if (transitionProgress > 0.001) {
+      drawIrisTransition(transitionProgress, bleedX, bleedY);
+    }
+
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------
+  // Scene 0: Birthday Party Room (お誕生日会の部屋)
+  // ---------------------------------------------------------
+  function drawBirthdayRoom(bx, by, isStaring) {
+    const lightShift = Math.sin(globalTime * 0.35);
+
+    // Striped pastel wallpaper
+    ctx.fillStyle = '#fff5e4';
+    ctx.fillRect(-bx, -by, STAGE_W + bx * 2, 460 + by);
+    ctx.fillStyle = '#ffead1';
+    for (let x = -bx - (bx % 70); x < STAGE_W + bx; x += 70) {
+      ctx.fillRect(x, -by, 34, 460 + by);
+    }
+
+    // Wainscoting trim & warm wooden floor
+    ctx.fillStyle = '#f2d0a9';
+    ctx.fillRect(-bx, 442, STAGE_W + bx * 2, 18);
+    ctx.fillStyle = '#e2b483';
+    ctx.fillRect(-bx, 460, STAGE_W + bx * 2, STAGE_H - 460 + by);
+
+    // Cozy oval party rug
+    drawEllipse(ctx, 600, 560, 470, 135);
+    ctx.fillStyle = '#ffd8be';
+    ctx.fill();
+    drawEllipse(ctx, 600, 560, 420, 112);
+    ctx.fillStyle = '#ffeae0';
+    ctx.fill();
+
+    // Left Window with shifting sky, drifting clouds & tiny yellow bird!
+    drawSunnyWindow(95, 105, 165, 210, lightShift, true, isStaring);
+    // Right Window
+    drawSunnyWindow(940, 105, 165, 210, lightShift, false, isStaring);
+
+    // Diagonal shifting sunbeams from windows
+    const beamAlpha = 0.13 + Math.sin(globalTime * 0.5) * 0.04;
+    const skew = lightShift * 28;
+    ctx.fillStyle = `rgba(255, 244, 196, ${beamAlpha})`;
+    ctx.beginPath();
+    ctx.moveTo(95, 315);
+    ctx.lineTo(260, 315);
+    ctx.lineTo(410 + skew, 640);
+    ctx.lineTo(175 + skew, 640);
+    ctx.closePath();
+    ctx.fill();
+
+    // Swaying Triangle Bunting Garland (shapes only, zero text!)
+    drawBuntingGarland(140, 38, 1060, 38, 13);
+
+    // Floating Balloons on gentle strings
+    const swayMult = isStaring ? 0.2 : 1.0;
+    balloons.forEach((b, idx) => {
+      const sx = b.x + Math.sin(globalTime * 1.4 + b.phase) * 9 * swayMult;
+      const sy = b.y + Math.cos(globalTime * 1.1 + b.phase) * 7 * swayMult;
+
+      ctx.strokeStyle = 'rgba(140, 115, 95, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy + b.r);
+      ctx.quadraticCurveTo(sx + Math.sin(globalTime * 2 + idx) * 10, sy + b.r + 45, b.x, sy + b.r + 95);
+      ctx.stroke();
+
+      drawEllipse(ctx, sx, sy, b.r * 0.88, b.r);
+      ctx.fillStyle = b.color;
+      ctx.fill();
+
+      // Balloon knot
+      ctx.beginPath();
+      ctx.moveTo(sx - 5, sy + b.r + 4);
+      ctx.lineTo(sx + 5, sy + b.r + 4);
+      ctx.lineTo(sx, sy + b.r - 2);
+      ctx.closePath();
+      ctx.fill();
+
+      // Glossy highlight
+      drawEllipse(ctx, sx - b.r * 0.3, sy - b.r * 0.32, b.r * 0.18, b.r * 0.28, -0.4);
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.fill();
+    });
+  }
+
+  function drawSunnyWindow(x, y, w, h, lightShift, hasBird, isStaring) {
+    // Sky gradient changes warmth subtly over time
+    const skyGrad = ctx.createLinearGradient(x, y, x, y + h);
+    const warm = (lightShift + 1) * 0.5;
+    skyGrad.addColorStop(0, warm > 0.5 ? '#8fd3fe' : '#a1c4fd');
+    skyGrad.addColorStop(1, warm > 0.5 ? '#fff1c1' : '#dff6ff');
+
+    roundRectPath(ctx, x, y, w, h, 18);
+    ctx.fillStyle = skyGrad;
+    ctx.fill();
+
+    // Clip inside window for drifting clouds
+    ctx.save();
+    roundRectPath(ctx, x + 6, y + 6, w - 12, h - 12, 12);
+    ctx.clip();
+
+    const cloudX = x + ((globalTime * 12 + (hasBird ? 20 : 95)) % (w + 90)) - 45;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    drawEllipse(ctx, cloudX, y + 62, 32, 18);
+    ctx.fill();
+    drawEllipse(ctx, cloudX + 20, y + 66, 22, 14);
+    ctx.fill();
+    drawEllipse(ctx, cloudX - 18, y + 67, 20, 13);
+    ctx.fill();
+
+    // Distant soft green hill
+    drawEllipse(ctx, x + w * 0.5, y + h + 10, w * 0.8, 48);
+    ctx.fillStyle = '#a8e6a3';
+    ctx.fill();
+
+    // Tiny Yellow Bird on the windowsill!
+    if (hasBird) {
+      drawTinyCritterBird(x + w * 0.68, y + h - 16, '#ffd43b', '#ff922b', isStaring);
+    }
+    ctx.restore();
+
+    // Window wooden muntins & frame
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(x + w * 0.5, y + 6);
+    ctx.lineTo(x + w * 0.5, y + h - 6);
+    ctx.moveTo(x + 6, y + h * 0.52);
+    ctx.lineTo(x + w - 6, y + h * 0.52);
+    ctx.stroke();
+
+    roundRectPath(ctx, x, y, w, h, 18);
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#fffaf0';
+    ctx.stroke();
+
+    // Sill
+    roundRectPath(ctx, x - 12, y + h - 4, w + 24, 14, 6);
+    ctx.fillStyle = '#f7e1c6';
+    ctx.fill();
+  }
+
+  function drawBuntingGarland(x1, y1, x2, y2, count) {
+    const sag = 48 + Math.sin(globalTime * 1.6) * 5;
+    const colors = ['#ff7b89', '#ffd166', '#6ec6ff', '#9be564', '#cdb4db'];
+
+    ctx.strokeStyle = '#d4a373';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.quadraticCurveTo((x1 + x2) * 0.5, y1 + sag * 2, x2, y2);
+    ctx.stroke();
+
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      const px = lerp(x1, x2, t);
+      const py = (1 - t) * (1 - t) * y1 + 2 * (1 - t) * t * (y1 + sag * 2) + t * t * y2;
+      const sway = Math.sin(globalTime * 2.2 + i * 0.6) * 3;
+
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.moveTo(px - 22, py - 2);
+      ctx.lineTo(px + 22, py - 2);
+      ctx.lineTo(px + sway, py + 38);
+      ctx.closePath();
+      ctx.fill();
+
+      // Cute dot pattern (no letters!)
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      drawEllipse(ctx, px + sway * 0.3, py + 13, 4.5, 4.5);
+      ctx.fill();
+    }
+  }
+
+  // ---------------------------------------------------------
+  // Scene 1: Classroom (教室)
+  // ---------------------------------------------------------
+  function drawClassroom(bx, by, isStaring) {
+    const lightShift = Math.sin(globalTime * 0.3);
+
+    // Cream school wall & warm wood lower paneling
+    ctx.fillStyle = '#f6f4e8';
+    ctx.fillRect(-bx, -by, STAGE_W + bx * 2, 395 + by);
+    ctx.fillStyle = '#d9b382';
+    ctx.fillRect(-bx, 395, STAGE_W + bx * 2, 65);
+    ctx.fillStyle = '#c49a6c';
+    ctx.fillRect(-bx, 390, STAGE_W + bx * 2, 8);
+
+    // School wooden plank floor
+    ctx.fillStyle = '#d8a46f';
+    ctx.fillRect(-bx, 460, STAGE_W + bx * 2, STAGE_H - 460 + by);
+    ctx.strokeStyle = 'rgba(135, 88, 45, 0.18)';
+    ctx.lineWidth = 2;
+    for (let y = 495; y < STAGE_H + by; y += 38) {
+      ctx.beginPath();
+      ctx.moveTo(-bx, y);
+      ctx.lineTo(STAGE_W + bx, y);
+      ctx.stroke();
+    }
+
+    // Large Left Classroom Window with swaying green tree branches
+    const wx = 55, wy = 88, ww = 185, wh = 235;
+    roundRectPath(ctx, wx, wy, ww, wh, 10);
+    ctx.fillStyle = '#bce6ff';
+    ctx.fill();
+    ctx.save();
+    roundRectPath(ctx, wx + 6, wy + 6, ww - 12, wh - 12, 6);
+    ctx.clip();
+    const treeSway = Math.sin(globalTime * 1.5) * (isStaring ? 2 : 9);
+    ctx.fillStyle = '#74c67a';
+    drawEllipse(ctx, wx + 45 + treeSway, wy + 75, 72, 56);
+    ctx.fill();
+    ctx.fillStyle = '#52b788';
+    drawEllipse(ctx, wx + 95 + treeSway * 0.8, wy + 45, 68, 48);
+    ctx.fill();
+    // Little bird on classroom window ledge!
+    drawTinyCritterBird(wx + 132, wy + wh - 16, '#74c0fc', '#ffa94d', isStaring);
+    ctx.restore();
+
+    ctx.strokeStyle = '#e9d8c0';
+    ctx.lineWidth = 9;
+    roundRectPath(ctx, wx, wy, ww, wh, 10);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(wx, wy + wh * 0.55);
+    ctx.lineTo(wx + ww, wy + wh * 0.55);
+    ctx.stroke();
+
+    // Shifting classroom sunbeam across floor
+    ctx.fillStyle = `rgba(255, 249, 210, ${0.14 + lightShift * 0.03})`;
+    ctx.beginPath();
+    ctx.moveTo(wx, wy + wh);
+    ctx.lineTo(wx + ww, wy + wh);
+    ctx.lineTo(430 + lightShift * 30, 650);
+    ctx.lineTo(130 + lightShift * 30, 650);
+    ctx.closePath();
+    ctx.fill();
+
+    // Big Green Chalkboard (drawings only — ZERO letters or numbers!)
+    const bx0 = 330, by0 = 92, bw = 540, bh = 215;
+    roundRectPath(ctx, bx0 - 12, by0 - 12, bw + 24, bh + 24, 10);
+    ctx.fillStyle = '#b07d4f';
+    ctx.fill();
+    roundRectPath(ctx, bx0, by0, bw, bh, 4);
+    ctx.fillStyle = '#2d5a43';
+    ctx.fill();
+
+    // Cute Chalk Drawings on Chalkboard: Smiling Sun, Tulip Flowers, Rainbow Arc, Magnets
+    ctx.strokeStyle = 'rgba(255, 243, 176, 0.78)';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    drawEllipse(ctx, bx0 + 90, by0 + 72, 24, 24);
+    ctx.stroke();
+    for (let a = 0; a < 8; a++) {
+      const ang = (a / 8) * TAU + globalTime * 0.15;
+      ctx.beginPath();
+      ctx.moveTo(bx0 + 90 + Math.cos(ang) * 32, by0 + 72 + Math.sin(ang) * 32);
+      ctx.lineTo(bx0 + 90 + Math.cos(ang) * 42, by0 + 72 + Math.sin(ang) * 42);
+      ctx.stroke();
+    }
+    // Chalk rainbow arcs
+    const rColors = ['rgba(255,168,168,0.7)', 'rgba(255,224,130,0.7)', 'rgba(163,230,180,0.7)'];
+    rColors.forEach((rc, idx) => {
+      ctx.strokeStyle = rc;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(bx0 + 420, by0 + 155, 58 - idx * 10, Math.PI, 0);
+      ctx.stroke();
+    });
+    // Chalk flowers
+    [220, 275].forEach((fx, idx) => {
+      ctx.strokeStyle = 'rgba(180, 235, 190, 0.75)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(bx0 + fx, by0 + 185);
+      ctx.lineTo(bx0 + fx, by0 + 140);
+      ctx.stroke();
+      ctx.fillStyle = idx === 0 ? 'rgba(255,180,195,0.8)' : 'rgba(180,220,255,0.8)';
+      for (let p = 0; p < 5; p++) {
+        const pa = (p / 5) * TAU;
+        drawEllipse(ctx, bx0 + fx + Math.cos(pa) * 11, by0 + 132 + Math.sin(pa) * 11, 7, 7);
+        ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(255,240,150,0.9)';
+      drawEllipse(ctx, bx0 + fx, by0 + 132, 6, 6);
+      ctx.fill();
+    });
+    // Round colorful magnets
+    ['#ff6b6b', '#ffd43b', '#4dabf7'].forEach((mcCol, idx) => {
+      ctx.fillStyle = mcCol;
+      drawEllipse(ctx, bx0 + 45 + idx * 24, by0 + 24, 7, 7);
+      ctx.fill();
+    });
+
+    // Wall Clock above chalkboard (12 dots only — NO numbers!)
+    const cx = 600, cy = 44, cr = 28;
+    drawEllipse(ctx, cx, cy, cr + 5, cr + 5);
+    ctx.fillStyle = '#c99663';
+    ctx.fill();
+    drawEllipse(ctx, cx, cy, cr, cr);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.fillStyle = '#8d99ae';
+    for (let d = 0; d < 12; d++) {
+      const da = (d / 12) * TAU;
+      drawEllipse(ctx, cx + Math.cos(da) * (cr - 6), cy + Math.sin(da) * (cr - 6), 2, 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#495057';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(-0.8) * 13, cy + Math.sin(-0.8) * 13);
+    ctx.moveTo(cx, cy);
+    const secAng = globalTime * 0.9;
+    ctx.lineTo(cx + Math.cos(secAng) * 19, cy + Math.sin(secAng) * 19);
+    ctx.stroke();
+
+    // Right wall bulletin board with colorful origami paper squares (no text!)
+    roundRectPath(ctx, 945, 115, 180, 175, 8);
+    ctx.fillStyle = '#d4a373';
+    ctx.fill();
+    roundRectPath(ctx, 955, 125, 160, 155, 4);
+    ctx.fillStyle = '#e9edc9';
+    ctx.fill();
+    const cards = [
+      { x: 972, y: 142, c: '#ffc6ff' },
+      { x: 1038, y: 145, c: '#bde0fe' },
+      { x: 978, y: 208, c: '#ffd6a5' },
+      { x: 1042, y: 205, c: '#caffbf' }
+    ];
+    cards.forEach((cd, idx) => {
+      ctx.save();
+      ctx.translate(cd.x + 24, cd.y + 24);
+      ctx.rotate(Math.sin(globalTime * 1.3 + idx) * 0.04);
+      roundRectPath(ctx, -24, -22, 48, 44, 4);
+      ctx.fillStyle = cd.c;
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  // ---------------------------------------------------------
+  // Scene 2: Music Concert Hall (音楽会)
+  // ---------------------------------------------------------
+  function drawConcertHall(bx, by, isStaring) {
+    // Deep royal burgundy hall backdrop
+    const wallGrad = ctx.createLinearGradient(0, -by, 0, 470);
+    wallGrad.addColorStop(0, '#3b1c32');
+    wallGrad.addColorStop(1, '#6a2c4a');
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(-bx, -by, STAGE_W + bx * 2, 470 + by);
+
+    // Decorative gold stage arch molding
+    ctx.strokeStyle = 'rgba(245, 203, 92, 0.35)';
+    ctx.lineWidth = 6;
+    drawEllipse(ctx, 600, 440, 490, 360);
+    ctx.stroke();
+
+    // Polished warm mahogany stage floor
+    const floorGrad = ctx.createLinearGradient(0, 455, 0, STAGE_H + by);
+    floorGrad.addColorStop(0, '#8c4f30');
+    floorGrad.addColorStop(1, '#5c311b');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(-bx, 455, STAGE_W + bx * 2, STAGE_H - 455 + by);
+
+    // Golden stage edge trim
+    ctx.fillStyle = '#e9c46a';
+    ctx.fillRect(-bx, 452, STAGE_W + bx * 2, 8);
+
+    // Sweeping soft stage spotlights
+    const sweep1 = Math.sin(globalTime * 0.55) * (isStaring ? 10 : 75);
+    const sweep2 = Math.cos(globalTime * 0.45) * (isStaring ? 10 : 75);
+    const drawSpot = (topX, botX, alpha) => {
+      const sg = ctx.createLinearGradient(topX, 0, botX, 640);
+      sg.addColorStop(0, `rgba(255, 243, 186, ${alpha})`);
+      sg.addColorStop(1, 'rgba(255, 243, 186, 0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.moveTo(topX - 25, -by);
+      ctx.lineTo(topX + 25, -by);
+      ctx.lineTo(botX + 185, 640);
+      ctx.lineTo(botX - 185, 640);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawSpot(380, 420 + sweep1, 0.14);
+    drawSpot(820, 780 + sweep2, 0.14);
+
+    // Swaying Crimson Velvet Side Curtains & Top Valance
+    const curtainSway = Math.sin(globalTime * 1.2) * (isStaring ? 1.5 : 8);
+    const drawSideCurtain = (isLeft) => {
+      const sign = isLeft ? 1 : -1;
+      const edgeX = isLeft ? -bx : STAGE_W + bx;
+      const innerX = isLeft ? 135 + curtainSway : STAGE_W - 135 + curtainSway;
+
+      ctx.fillStyle = '#9e1932';
+      ctx.beginPath();
+      ctx.moveTo(edgeX, -by);
+      ctx.lineTo(innerX + sign * 25, -by);
+      ctx.quadraticCurveTo(innerX - sign * 35, 250, innerX, 490);
+      ctx.lineTo(edgeX, 490);
+      ctx.closePath();
+      ctx.fill();
+
+      // Velvet fold highlights
+      ctx.strokeStyle = 'rgba(255, 160, 175, 0.22)';
+      ctx.lineWidth = 8;
+      for (let f = 1; f <= 3; f++) {
+        const fx = lerp(edgeX, innerX, f * 0.28);
+        ctx.beginPath();
+        ctx.moveTo(fx, -by);
+        ctx.quadraticCurveTo(fx - sign * 15, 240, fx + sign * 8, 485);
+        ctx.stroke();
+      }
+
+      // Golden tie-back cord
+      ctx.strokeStyle = '#f4c44e';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(edgeX, 315);
+      ctx.quadraticCurveTo(innerX * 0.5 + edgeX * 0.5, 340, innerX - sign * 12, 310);
+      ctx.stroke();
+    };
+    drawSideCurtain(true);
+    drawSideCurtain(false);
+
+    // Tiny cute grey Mouse peeking from the bottom of the left velvet curtain!
+    drawTinyCurtainMouse(126 + curtainSway * 0.6, 466, isStaring);
+
+    // Top velvet valance scallops
+    for (let i = -1; i <= 8; i++) {
+      const vx = i * 165 + 60;
+      drawEllipse(ctx, vx, -by + 18, 95, 62);
+      ctx.fillStyle = i % 2 === 0 ? '#b51d3a' : '#9e1932';
+      ctx.fill();
+      ctx.strokeStyle = '#f4c44e';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+
+    // Sparkling Chandelier at top center
+    const chY = 58 + Math.sin(globalTime * 1.5) * 2;
+    ctx.strokeStyle = '#f6d365';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(600, -by);
+    ctx.lineTo(600, chY);
+    ctx.stroke();
+    drawEllipse(ctx, 600, chY, 56, 16);
+    ctx.stroke();
+    for (let g = -2; g <= 2; g++) {
+      const gx = 600 + g * 24;
+      const glow = 0.7 + Math.sin(globalTime * 4 + g) * 0.3;
+      ctx.fillStyle = `rgba(255, 248, 205, ${glow})`;
+      drawEllipse(ctx, gx, chY - 6, 7, 10);
+      ctx.fill();
+    }
+  }
+
+  // ---------------------------------------------------------
+  // Scene 3: Graduation Ceremony (卒業式)
+  // ---------------------------------------------------------
+  function drawGraduationHall(bx, by, isStaring) {
+    // Dignified cream auditorium upper wall
+    ctx.fillStyle = '#f9f3e6';
+    ctx.fillRect(-bx, -by, STAGE_W + bx * 2, 300 + by);
+
+    // Tall Arched Windows showing blooming pink Sakura trees outside!
+    const winPositions = [110, 945];
+    winPositions.forEach((wx, idx) => {
+      const wy = 65, ww = 145, wh = 220;
+      roundRectPath(ctx, wx, wy, ww, wh, 72);
+      ctx.fillStyle = '#d8f3ff';
+      ctx.fill();
+
+      ctx.save();
+      roundRectPath(ctx, wx + 5, wy + 5, ww - 10, wh - 10, 68);
+      ctx.clip();
+      const sway = Math.sin(globalTime * 1.1 + idx) * (isStaring ? 1.5 : 7);
+      ctx.fillStyle = '#ffb5c5';
+      drawEllipse(ctx, wx + 50 + sway, wy + 75, 65, 52);
+      ctx.fill();
+      ctx.fillStyle = '#ffc8d6';
+      drawEllipse(ctx, wx + 105 + sway * 0.7, wy + 55, 58, 45);
+      ctx.fill();
+
+      if (idx === 1) {
+        // Cute round Sparrow perched on the right sakura window!
+        drawTinyCritterBird(wx + 52, wy + wh - 14, '#b07d62', '#ffe8d6', isStaring);
+      }
+      ctx.restore();
+
+      roundRectPath(ctx, wx, wy, ww, wh, 72);
+      ctx.strokeStyle = '#e6ccb2';
+      ctx.lineWidth = 9;
+      ctx.stroke();
+    });
+
+    // Traditional Red-and-White Striped Curtains (紅白幕) gently rippling
+    const curtainTop = 278;
+    const curtainH = 186;
+    const stripeW = 38;
+    for (let x = -bx - (bx % (stripeW * 2)); x < STAGE_W + bx; x += stripeW) {
+      const idx = Math.abs(Math.floor(x / stripeW));
+      const wave = Math.sin(globalTime * 1.8 + idx * 0.5) * (isStaring ? 0.5 : 2.5);
+      ctx.fillStyle = idx % 2 === 0 ? '#e04f5f' : '#fffdf9';
+      ctx.fillRect(x + wave, curtainTop, stripeW + 1, curtainH);
+    }
+    // Golden braided cord along top of red-white curtain
+    ctx.fillStyle = '#f4c44e';
+    ctx.fillRect(-bx, curtainTop - 6, STAGE_W + bx * 2, 10);
+
+    // Polished ceremonial hall floor & red carpet runner
+    ctx.fillStyle = '#cfa06e';
+    ctx.fillRect(-bx, 464, STAGE_W + bx * 2, STAGE_H - 464 + by);
+    ctx.fillStyle = '#d64550';
+    ctx.beginPath();
+    ctx.moveTo(465, 464);
+    ctx.lineTo(735, 464);
+    ctx.lineTo(845, STAGE_H + by);
+    ctx.lineTo(355, STAGE_H + by);
+    ctx.closePath();
+    ctx.fill();
+
+    // Golden Sakura Blossom Emblem Medallion at top center (pure floral shape, zero kanji!)
+    const ex = 600, ey = 128;
+    drawEllipse(ctx, ex, ey, 54, 54);
+    ctx.fillStyle = '#fff8e7';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#e9c46a';
+    ctx.stroke();
+    ctx.fillStyle = '#ff9ebb';
+    for (let p = 0; p < 5; p++) {
+      const ang = (p / 5) * TAU - Math.PI * 0.5;
+      drawEllipse(ctx, ex + Math.cos(ang) * 20, ey + Math.sin(ang) * 20, 13, 10, ang);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#f4c44e';
+    drawEllipse(ctx, ex, ey, 8, 8);
+    ctx.fill();
+  }
+
+  // ---------------------------------------------------------
+  // Tiny Background Critters (Yes, they ALSO stare "ジロッ"!)
+  // ---------------------------------------------------------
+  function drawTinyCritterBird(x, y, bodyCol, beakCol, isStaring) {
+    const hop = isStaring ? 0 : Math.abs(Math.sin(globalTime * 3.2)) * 3;
+    ctx.save();
+    ctx.translate(x, y - hop);
+
+    // Plump little bird body
+    drawEllipse(ctx, 0, 0, 15, 13);
+    ctx.fillStyle = bodyCol;
+    ctx.fill();
+
+    if (isStaring) {
+      // Faces straight forward with TWO wide staring eyes!
+      ctx.fillStyle = '#ffffff';
+      drawEllipse(ctx, -5.5, -2, 4.8, 4.8);
+      ctx.fill();
+      drawEllipse(ctx, 5.5, -2, 4.8, 4.8);
+      ctx.fill();
+      ctx.fillStyle = '#1d1e22';
+      drawEllipse(ctx, -5.5, -2, 2.0, 2.0);
+      ctx.fill();
+      drawEllipse(ctx, 5.5, -2, 2.0, 2.0);
+      ctx.fill();
+
+      ctx.fillStyle = beakCol;
+      ctx.beginPath();
+      ctx.moveTo(-3, 2);
+      ctx.lineTo(3, 2);
+      ctx.lineTo(0, 7);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Cute side-facing happy bird
+      ctx.fillStyle = '#2b2d42';
+      drawEllipse(ctx, 5, -3, 2.2, 2.2);
+      ctx.fill();
+      ctx.fillStyle = beakCol;
+      ctx.beginPath();
+      ctx.moveTo(13, -3);
+      ctx.lineTo(20, 0);
+      ctx.lineTo(13, 3);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawTinyCurtainMouse(x, y, isStaring) {
+    ctx.save();
+    ctx.translate(x, y);
+    // Big round mouse ears
+    ctx.fillStyle = '#adb5bd';
+    drawEllipse(ctx, -11, -13, 8, 8);
+    ctx.fill();
+    drawEllipse(ctx, 11, -13, 8, 8);
+    ctx.fill();
+    ctx.fillStyle = '#ffc9c9';
+    drawEllipse(ctx, -11, -13, 4.5, 4.5);
+    ctx.fill();
+    drawEllipse(ctx, 11, -13, 4.5, 4.5);
+    ctx.fill();
+    // Head
+    ctx.fillStyle = '#ced4da';
+    drawEllipse(ctx, 0, -3, 14, 12);
+    ctx.fill();
+
+    if (isStaring) {
+      ctx.fillStyle = '#ffffff';
+      drawEllipse(ctx, -5, -4, 4.8, 4.8);
+      ctx.fill();
+      drawEllipse(ctx, 5, -4, 4.8, 4.8);
+      ctx.fill();
+      ctx.fillStyle = '#111';
+      drawEllipse(ctx, -5, -4, 2, 2);
+      ctx.fill();
+      drawEllipse(ctx, 5, -4, 2, 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#2b2d42';
+      drawEllipse(ctx, -4.5, -4, 2, 2);
+      ctx.fill();
+      drawEllipse(ctx, 4.5, -4, 2, 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#ff8787';
+    drawEllipse(ctx, 0, 1, 3, 2.5);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------
+  // Scene Centerpiece Prop (Between Left & Right Crowd, beside MC)
+  // ---------------------------------------------------------
+  function drawSceneCenterpiece(sceneIdx) {
+    const px = 528;
+    const py = 492;
+    ctx.save();
+    ctx.translate(px, py);
+
+    if (sceneIdx === 0) {
+      // Birthday Table & 2-Tier Strawberry Cake with blown-out candle smoke wisps!
+      drawEllipse(ctx, 0, 34, 72, 16);
+      ctx.fillStyle = 'rgba(0,0,0,0.1)';
+      ctx.fill();
+
+      roundRectPath(ctx, -56, -8, 112, 42, 12);
+      ctx.fillStyle = '#fff0f3';
+      ctx.fill();
+      // Scalloped tablecloth
+      ctx.fillStyle = '#ff8fab';
+      for (let s = -42; s <= 42; s += 21) {
+        drawEllipse(ctx, s, -4, 12, 9);
+        ctx.fill();
+      }
+      // Cake plate & 2 tiers
+      drawEllipse(ctx, 0, -10, 48, 10);
+      ctx.fillStyle = '#dee2e6';
+      ctx.fill();
+      roundRectPath(ctx, -38, -36, 76, 26, 8);
+      ctx.fillStyle = '#fffdf7';
+      ctx.fill();
+      roundRectPath(ctx, -26, -56, 52, 22, 6);
+      ctx.fillStyle = '#fffdf7';
+      ctx.fill();
+      // Strawberries
+      ctx.fillStyle = '#ff4d6d';
+      [-26, -9, 9, 26].forEach((sx) => {
+        drawEllipse(ctx, sx, -36, 6, 7);
+        ctx.fill();
+      });
+      [-14, 0, 14].forEach((sx) => {
+        drawEllipse(ctx, sx, -57, 5.5, 6.5);
+        ctx.fill();
+      });
+      // 3 Striped Candles + gentle blown-out smoke wisps (or sparkle when MC cues next program!)
+      [-12, 0, 12].forEach((cx, idx) => {
+        ctx.fillStyle = idx === 1 ? '#ffd166' : '#70d6ff';
+        ctx.fillRect(cx - 2.5, -75, 5, 18);
+        if (stageProp.sparkleBurst > 0.1) {
+          ctx.fillStyle = '#ffd43b';
+          drawEllipse(ctx, cx, -81, 5, 8);
+          ctx.fill();
+        } else {
+          // Gentle curling smoke wisp
+          const drift = Math.sin(globalTime * 2.4 + idx) * 5;
+          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(cx, -77);
+          ctx.quadraticCurveTo(cx + drift, -89, cx - drift * 0.7, -102);
+          ctx.stroke();
+        }
+      });
+
+    } else if (sceneIdx === 1) {
+      // Classroom Wooden Desk with Picture Flip-Easel & Vase of Sunflowers
+      roundRectPath(ctx, -54, -10, 108, 44, 6);
+      ctx.fillStyle = '#bc8a5f';
+      ctx.fill();
+      // Flip-easel card (flips picture when MC starts next program: Apple / Star / Butterfly)
+      roundRectPath(ctx, -42, -62, 56, 52, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#e09f3e';
+      ctx.stroke();
+
+      const pic = stageProp.flipIndex % 3;
+      if (pic === 0) {
+        ctx.fillStyle = '#ff595e';
+        drawEllipse(ctx, -14, -34, 14, 13);
+        ctx.fill();
+        ctx.fillStyle = '#8ac926';
+        drawEllipse(ctx, -9, -49, 6, 3, -0.4);
+        ctx.fill();
+      } else if (pic === 1) {
+        drawStarShape(ctx, -14, -35, 16, 7, 5, '#ffca3a');
+      } else {
+        ctx.fillStyle = '#c77dff';
+        drawEllipse(ctx, -21, -36, 9, 12, -0.3);
+        ctx.fill();
+        drawEllipse(ctx, -7, -36, 9, 12, 0.3);
+        ctx.fill();
+      }
+
+      // Vase with Sunflower
+      roundRectPath(ctx, 22, -32, 20, 24, 6);
+      ctx.fillStyle = '#74c0fc';
+      ctx.fill();
+      ctx.fillStyle = '#ffd43b';
+      drawEllipse(ctx, 32, -46, 13, 13);
+      ctx.fill();
+      ctx.fillStyle = '#8d5524';
+      drawEllipse(ctx, 32, -46, 6, 6);
+      ctx.fill();
+
+    } else if (sceneIdx === 2) {
+      // Concert Hall Golden Mini-Harp on Pedestal
+      roundRectPath(ctx, -36, 8, 72, 24, 6);
+      ctx.fillStyle = '#6c3c20';
+      ctx.fill();
+      ctx.strokeStyle = '#f4c44e';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-22, 8);
+      ctx.lineTo(-22, -68);
+      ctx.quadraticCurveTo(5, -52, 24, -64);
+      ctx.quadraticCurveTo(22, -16, -22, 8);
+      ctx.stroke();
+      // Harp strings
+      ctx.strokeStyle = 'rgba(255, 250, 220, 0.8)';
+      ctx.lineWidth = 1.8;
+      for (let s = -14; s <= 12; s += 6) {
+        ctx.beginPath();
+        ctx.moveTo(s, -56);
+        ctx.lineTo(s * 0.4 - 8, 2);
+        ctx.stroke();
+      }
+
+    } else {
+      // Graduation Ceremony Wooden Lectern, Sakura Vase & Ribbon-Tied Scroll
+      roundRectPath(ctx, -46, -24, 92, 58, 6);
+      ctx.fillStyle = '#9c6644';
+      ctx.fill();
+      roundRectPath(ctx, -52, -30, 104, 12, 4);
+      ctx.fillStyle = '#7f5539';
+      ctx.fill();
+      // White ceremonial cloth front with gold fringe
+      ctx.fillStyle = '#fffdf7';
+      ctx.fillRect(-30, -18, 60, 32);
+      ctx.fillStyle = '#e9c46a';
+      ctx.fillRect(-30, 12, 60, 5);
+      // Rolled diploma scroll tied with red ribbon
+      ctx.save();
+      ctx.translate(-8, -36);
+      ctx.rotate(-0.12);
+      roundRectPath(ctx, -22, -6, 44, 12, 5);
+      ctx.fillStyle = '#fff8e7';
+      ctx.fill();
+      ctx.fillStyle = '#e63946';
+      ctx.fillRect(-3, -7, 6, 14);
+      ctx.restore();
+      // Spring flowers beside scroll
+      ctx.fillStyle = '#ffb5c5';
+      drawEllipse(ctx, 28, -44, 13, 12);
+      ctx.fill();
+      ctx.fillStyle = '#ffe5ec';
+      drawEllipse(ctx, 36, -38, 10, 10);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Character & MC Rendering (Expressive Faces + Clapping Hands + "ジロッ" Stare!)
+  // =========================================================
+  function drawCharacter(c, isStaring) {
+    ctx.save();
+    const bob = isStaring ? 0 : Math.sin(globalTime * 4.2 + c.bobPhase) * (1.5 + c.handsUp * 2.5);
+    const jump = c.recoil * 9;
+    ctx.translate(c.x, c.y + bob - jump);
+    ctx.scale(c.scale, c.scale);
+
+    // Soft floor shadow
+    drawEllipse(ctx, 0, 56 + jump, 44, 11);
+    ctx.fillStyle = 'rgba(40, 25, 15, 0.14)';
+    ctx.fill();
+
+    // Ears / Back Hair behind head
+    drawCharacterBackFeatures(c);
+
+    // Rounded Torso / Outfit
+    ctx.fillStyle = c.outfit;
+    ctx.beginPath();
+    ctx.moveTo(-38, 54);
+    ctx.quadraticCurveTo(-40, 4, 0, 4);
+    ctx.quadraticCurveTo(40, 4, 38, 54);
+    ctx.closePath();
+    ctx.fill();
+
+    // Scene-specific chest accessory
+    if (currentScene === 1) {
+      // Classroom flower badge
+      ctx.fillStyle = '#ffd43b';
+      drawEllipse(ctx, 14, 24, 6, 6);
+      ctx.fill();
+    } else if (currentScene === 2) {
+      // Concert bowtie
+      drawBowtie(ctx, 0, 15, '#ff6b6b');
+    } else if (currentScene === 3) {
+      // Graduation pink ribbon corsage
+      ctx.fillStyle = '#ff8fab';
+      drawEllipse(ctx, 15, 24, 7, 7);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      drawEllipse(ctx, 15, 24, 3, 3);
+      ctx.fill();
+    }
+
+    // Head
+    drawEllipse(ctx, 0, -28, 38, 35);
+    ctx.fillStyle = c.color;
+    ctx.fill();
+
+    // Front Muzzle / Hair / Patches
+    drawCharacterFrontFeatures(c);
+
+    // Scene 0 Birthday Party Cone Hat!
+    if (currentScene === 0) {
+      const hatCols = ['#ff6b6b', '#4dabf7', '#ffd43b', '#69db7c', '#da77f2'];
+      ctx.fillStyle = hatCols[c.id % hatCols.length];
+      ctx.beginPath();
+      ctx.moveTo(-16, -58);
+      ctx.lineTo(16, -58);
+      ctx.lineTo(0, -92);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      drawEllipse(ctx, 0, -94, 6, 6);
+      ctx.fill();
+    }
+
+    // Facial Expression (Happy Clapping / Calm / "ジロッ" Deadpan Stare / Joy!)
+    drawFace(c, isStaring, false);
+
+    // Clapping Hands / Paws / Wings in front of chest!
+    drawClappingHands(c.color, c.kind === 'panda' ? c.sub : c.color, c.handsUp, c.clapAnim, isStaring);
+
+    ctx.restore();
+  }
+
+  function drawMC(isStaring) {
+    ctx.save();
+    const bob = isStaring ? 0 : Math.sin(globalTime * 3.8 + mc.bobPhase) * 2.5;
+    const jump = mc.recoil * 10;
+    const cueLift = Math.sin(stageProp.mcCueAnim * Math.PI) * 14;
+    ctx.translate(mc.x, mc.y + bob - jump - cueLift * 0.4);
+    ctx.scale(mc.scale, mc.scale);
+
+    drawEllipse(ctx, 0, 58 + jump, 46, 12);
+    ctx.fillStyle = 'rgba(40, 25, 15, 0.15)';
+    ctx.fill();
+
+    // Scene-specific MC species & attire:
+    // 0: Party Bear, 1: Wise Owl Teacher, 2: Penguin Conductor, 3: Elephant Principal
+    let headCol = '#c68b59';
+    let pawCol = '#c68b59';
+    let suitCol = '#5e60ce';
+
+    if (currentScene === 0) {
+      headCol = '#c68b59'; pawCol = '#c68b59'; suitCol = '#ff758f';
+      // Bear ears
+      ctx.fillStyle = headCol;
+      drawEllipse(ctx, -28, -55, 13, 13); ctx.fill();
+      drawEllipse(ctx, 28, -55, 13, 13); ctx.fill();
+      ctx.fillStyle = '#f3d5b5';
+      drawEllipse(ctx, -28, -55, 7, 7); ctx.fill();
+      drawEllipse(ctx, 28, -55, 7, 7); ctx.fill();
+    } else if (currentScene === 1) {
+      headCol = '#9c7a5b'; pawCol = '#9c7a5b'; suitCol = '#4d908e';
+      // Owl ear tufts
+      ctx.fillStyle = headCol;
+      ctx.beginPath();
+      ctx.moveTo(-34, -52); ctx.lineTo(-42, -72); ctx.lineTo(-18, -60); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(34, -52); ctx.lineTo(42, -72); ctx.lineTo(18, -60); ctx.closePath(); ctx.fill();
+    } else if (currentScene === 2) {
+      headCol = '#2b2d42'; pawCol = '#2b2d42'; suitCol = '#1d1e2c';
+    } else {
+      headCol = '#9da9b8'; pawCol = '#9da9b8'; suitCol = '#3d405b';
+      // Big friendly Elephant ears
+      ctx.fillStyle = '#8d99ae';
+      drawEllipse(ctx, -44, -26, 18, 26, -0.2); ctx.fill();
+      drawEllipse(ctx, 44, -26, 18, 26, 0.2); ctx.fill();
+      ctx.fillStyle = '#ffc2d1';
+      drawEllipse(ctx, -43, -26, 10, 17, -0.2); ctx.fill();
+      drawEllipse(ctx, 43, -26, 10, 17, 0.2); ctx.fill();
+    }
+
+    // MC Torso
+    ctx.fillStyle = suitCol;
+    ctx.beginPath();
+    ctx.moveTo(-42, 56);
+    ctx.quadraticCurveTo(-44, 4, 0, 4);
+    ctx.quadraticCurveTo(44, 4, 42, 56);
+    ctx.closePath();
+    ctx.fill();
+
+    // White shirt V / Penguin belly
+    ctx.fillStyle = '#ffffff';
+    drawEllipse(ctx, 0, 30, 19, 24);
+    ctx.fill();
+    drawBowtie(ctx, 0, 13, currentScene === 3 ? '#f4c44e' : '#e63946');
+
+    // MC Head
+    drawEllipse(ctx, 0, -28, 40, 36);
+    ctx.fillStyle = headCol;
+    ctx.fill();
+
+    if (currentScene === 0) {
+      ctx.fillStyle = '#f5dec9';
+      drawEllipse(ctx, 0, -20, 16, 12); ctx.fill();
+      // Gold Star Party Hat
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.moveTo(-18, -60); ctx.lineTo(18, -60); ctx.lineTo(0, -100); ctx.closePath(); ctx.fill();
+      drawStarShape(ctx, 0, -102, 9, 4.5, 5, '#ff6b6b');
+    } else if (currentScene === 1) {
+      ctx.fillStyle = '#ede0d4';
+      drawEllipse(ctx, -14, -29, 15, 14); ctx.fill();
+      drawEllipse(ctx, 14, -29, 15, 14); ctx.fill();
+    } else if (currentScene === 2) {
+      ctx.fillStyle = '#ffffff';
+      drawEllipse(ctx, 0, -23, 28, 26); ctx.fill();
+    }
+
+    drawFace(mc, isStaring, true);
+
+    if (currentScene === 1) {
+      // Owl spectacles
+      ctx.strokeStyle = '#5c4033';
+      ctx.lineWidth = 2.6;
+      drawEllipse(ctx, -14, -30, 13, 13); ctx.stroke();
+      drawEllipse(ctx, 14, -30, 13, 13); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-1, -30); ctx.lineTo(1, -30); ctx.stroke();
+    } else if (currentScene === 3) {
+      // Cute short Elephant trunk (curved cheerfully to the side so eyes are clear)
+      ctx.strokeStyle = headCol;
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, -18);
+      ctx.quadraticCurveTo(4, -2, 16, -6);
+      ctx.stroke();
+    }
+
+    // MC Hands & Prop (Bell / Pointer / Conductor Baton / Scroll Gesture)
+    if (gameState === STATE.MC_NEXT || (currentScene === 2 && mc.handsUp > 0.2 && !isStaring)) {
+      const wave = Math.sin(globalTime * 11) * 0.35;
+      ctx.save();
+      ctx.translate(34, 14 - cueLift * 0.6);
+      ctx.rotate(wave);
+      drawEllipse(ctx, 0, 0, 11, 10);
+      ctx.fillStyle = pawCol;
+      ctx.fill();
+      // Prop in hand
+      ctx.strokeStyle = currentScene === 0 ? '#ffd43b' : '#f8f9fa';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(16, -28);
+      ctx.stroke();
+      if (currentScene === 0) {
+        drawStarShape(ctx, 17, -30, 9, 4.5, 5, '#ffd43b');
+      }
+      ctx.restore();
+
+      drawEllipse(ctx, -28, 26, 11, 10);
+      ctx.fillStyle = pawCol;
+      ctx.fill();
+    } else {
+      drawClappingHands(pawCol, pawCol, mc.handsUp, mc.clapAnim, isStaring);
+    }
+
+    ctx.restore();
+  }
+
+  function drawCharacterBackFeatures(c) {
+    const earWiggle = Math.sin(globalTime * 5 + c.bobPhase) * c.handsUp * 0.06;
+    if (c.kind === 'bear' || c.kind === 'panda') {
+      ctx.fillStyle = c.kind === 'panda' ? c.sub : c.color;
+      drawEllipse(ctx, -27, -54, 13, 13); ctx.fill();
+      drawEllipse(ctx, 27, -54, 13, 13); ctx.fill();
+      if (c.kind === 'bear') {
+        ctx.fillStyle = c.sub;
+        drawEllipse(ctx, -27, -54, 7, 7); ctx.fill();
+        drawEllipse(ctx, 27, -54, 7, 7); ctx.fill();
+      }
+    } else if (c.kind === 'rabbit') {
+      ctx.save();
+      ctx.rotate(earWiggle);
+      ctx.fillStyle = c.color;
+      drawEllipse(ctx, -16, -78, 10, 28, -0.12); ctx.fill();
+      drawEllipse(ctx, 16, -78, 10, 28, 0.12); ctx.fill();
+      ctx.fillStyle = c.sub;
+      drawEllipse(ctx, -16, -78, 5.5, 20, -0.12); ctx.fill();
+      drawEllipse(ctx, 16, -78, 5.5, 20, 0.12); ctx.fill();
+      ctx.restore();
+    } else if (c.kind === 'cat') {
+      ctx.fillStyle = c.color;
+      ctx.beginPath();
+      ctx.moveTo(-33, -44); ctx.lineTo(-28, -70); ctx.lineTo(-8, -56); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(33, -44); ctx.lineTo(28, -70); ctx.lineTo(8, -56); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#ffc9c9';
+      ctx.beginPath();
+      ctx.moveTo(-29, -47); ctx.lineTo(-26, -63); ctx.lineTo(-13, -55); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(29, -47); ctx.lineTo(26, -63); ctx.lineTo(13, -55); ctx.closePath(); ctx.fill();
+    } else if (c.kind === 'dog') {
+      ctx.fillStyle = c.sub;
+      drawEllipse(ctx, -37, -26, 11, 23, 0.25 + earWiggle); ctx.fill();
+      drawEllipse(ctx, 37, -26, 11, 23, -0.25 - earWiggle); ctx.fill();
+    } else if (c.kind === 'girlA') {
+      // Twin pigtails
+      ctx.fillStyle = c.sub;
+      drawEllipse(ctx, -40, -30, 13, 18, 0.3); ctx.fill();
+      drawEllipse(ctx, 40, -30, 13, 18, -0.3); ctx.fill();
+    } else if (c.kind === 'girlB') {
+      // Rounded bob hair back
+      ctx.fillStyle = c.sub;
+      drawEllipse(ctx, 0, -28, 42, 37); ctx.fill();
+    }
+  }
+
+  function drawCharacterFrontFeatures(c) {
+    if (c.kind === 'bear' || c.kind === 'dog') {
+      ctx.fillStyle = c.kind === 'bear' ? c.sub : '#fff3e0';
+      drawEllipse(ctx, 0, -20, 15, 11); ctx.fill();
+      ctx.fillStyle = '#3d2b24';
+      drawEllipse(ctx, 0, -24, 5.5, 4); ctx.fill();
+    } else if (c.kind === 'panda') {
+      ctx.fillStyle = c.sub;
+      drawEllipse(ctx, -14, -30, 11, 9, -0.25); ctx.fill();
+      drawEllipse(ctx, 14, -30, 11, 9, 0.25); ctx.fill();
+      drawEllipse(ctx, 0, -21, 5, 3.5); ctx.fill();
+    } else if (c.kind === 'cat') {
+      ctx.strokeStyle = 'rgba(130, 80, 40, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-36, -24); ctx.lineTo(-24, -22);
+      ctx.moveTo(-36, -18); ctx.lineTo(-24, -18);
+      ctx.moveTo(36, -24); ctx.lineTo(24, -22);
+      ctx.moveTo(36, -18); ctx.lineTo(24, -18);
+      ctx.stroke();
+    } else if (c.kind === 'frog') {
+      // Raised frog eye bumps
+      ctx.fillStyle = c.color;
+      drawEllipse(ctx, -16, -54, 13, 12); ctx.fill();
+      drawEllipse(ctx, 16, -54, 13, 12); ctx.fill();
+    } else if (c.kind === 'chick') {
+      // Cute head tuft
+      ctx.strokeStyle = c.color;
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, -61); ctx.lineTo(-4, -71);
+      ctx.moveTo(0, -61); ctx.lineTo(5, -70);
+      ctx.stroke();
+    } else if (c.kind === 'girlA' || c.kind === 'girlB' || c.kind === 'boyA') {
+      // Bangs / Hair top
+      ctx.fillStyle = c.sub;
+      ctx.beginPath();
+      ctx.arc(0, -31, 38, Math.PI * 1.05, Math.PI * 1.95);
+      ctx.closePath();
+      ctx.fill();
+      if (c.kind === 'boyA') {
+        drawEllipse(ctx, -14, -60, 12, 10); ctx.fill();
+        drawEllipse(ctx, 4, -63, 13, 11); ctx.fill();
+        drawEllipse(ctx, 20, -58, 11, 9); ctx.fill();
+      }
+    }
+  }
+
+  function drawFace(c, isStaring, isMC) {
+    const isFrog = !isMC && c.kind === 'frog';
+    const isChick = !isMC && c.kind === 'chick';
+    const isOwl = isMC && currentScene === 1;
+    const isPenguin = isMC && currentScene === 2;
+    const eyeY = isFrog ? -53 : -31;
+    const eyeX = isFrog ? 16 : 14;
+
+    // Rosy cheeks (dim slightly during stunned deadpan stare!)
+    ctx.fillStyle = isStaring ? 'rgba(255, 135, 150, 0.22)' : 'rgba(255, 130, 145, 0.45)';
+    drawEllipse(ctx, -23, -20, 7.5, 4.8); ctx.fill();
+    drawEllipse(ctx, 23, -20, 7.5, 4.8); ctx.fill();
+
+    if (isStaring) {
+      // =====================================================
+      // THE SIGNATURE "ジロッ" DEADPAN UNISON STARE AT VIEWER!
+      // =====================================================
+      if (stareBlinkAnim > 0.35) {
+        ctx.strokeStyle = '#1b1b1e';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-eyeX - 7, eyeY); ctx.lineTo(-eyeX + 7, eyeY);
+        ctx.moveTo(eyeX - 7, eyeY); ctx.lineTo(eyeX + 7, eyeY);
+        ctx.stroke();
+      } else {
+        // Wide crisp white eyes locked straight out of the screen!
+        ctx.fillStyle = '#ffffff';
+        drawEllipse(ctx, -eyeX, eyeY, 9.5, 9.5); ctx.fill();
+        drawEllipse(ctx, eyeX, eyeY, 9.5, 9.5); ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#222228';
+        drawEllipse(ctx, -eyeX, eyeY, 9.5, 9.5); ctx.stroke();
+        drawEllipse(ctx, eyeX, eyeY, 9.5, 9.5); ctx.stroke();
+
+        // Subtle slight convergence toward screen bottom-center (player's hands!)
+        const lookDx = clamp((600 - c.x) * 0.0035, -1.8, 1.8);
+        const lookDy = 1.1;
+        ctx.fillStyle = '#111115';
+        drawEllipse(ctx, -eyeX + lookDx, eyeY + lookDy, 3.6, 3.6); ctx.fill();
+        drawEllipse(ctx, eyeX + lookDx, eyeY + lookDy, 3.6, 3.6); ctx.fill();
+      }
+
+      // Mute stunned tiny mouth / beak
+      if (isChick || isOwl || isPenguin) {
+        ctx.fillStyle = '#ff922b';
+        drawEllipse(ctx, 0, -21, 5.5, 4.5);
+        ctx.fill();
+      } else if (currentScene !== 3 || !isMC) {
+        ctx.fillStyle = '#3d2b24';
+        drawEllipse(ctx, 0, -14, 3.2, 3.2);
+        ctx.fill();
+      }
+      return;
+    }
+
+    // Joyful Post-Stare Celebration OR enthusiastic clapping
+    const happyArcEyes = (gameState === STATE.CELEBRATE) || (gameState === STATE.MC_NEXT) || (c.clapAnim > 0.55 && c.handsUp > 0.5);
+
+    if (happyArcEyes || c.blinkDur > 0) {
+      ctx.strokeStyle = (!isMC && c.kind === 'panda') ? '#ffffff' : '#2b2d42';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      if (happyArcEyes) {
+        ctx.beginPath();
+        ctx.arc(-eyeX, eyeY + 2, 6, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(eyeX, eyeY + 2, 6, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(-eyeX - 5, eyeY); ctx.lineTo(-eyeX + 5, eyeY);
+        ctx.moveTo(eyeX - 5, eyeY); ctx.lineTo(eyeX + 5, eyeY);
+        ctx.stroke();
+      }
+    } else {
+      // Friendly round eyes glancing gently toward the centerpiece / stage
+      const gazeX = isMC ? -1.2 : clamp((560 - c.x) * 0.004, -2.2, 2.2);
+      if (!isMC && c.kind === 'panda') {
+        ctx.fillStyle = '#ffffff';
+        drawEllipse(ctx, -eyeX + gazeX, eyeY, 3.8, 3.8); ctx.fill();
+        drawEllipse(ctx, eyeX + gazeX, eyeY, 3.8, 3.8); ctx.fill();
+      } else {
+        ctx.fillStyle = '#2b2d42';
+        drawEllipse(ctx, -eyeX + gazeX, eyeY, 4.2, 4.6); ctx.fill();
+        drawEllipse(ctx, eyeX + gazeX, eyeY, 4.2, 4.6); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        drawEllipse(ctx, -eyeX + gazeX - 1.3, eyeY - 1.5, 1.5, 1.5); ctx.fill();
+        drawEllipse(ctx, eyeX + gazeX - 1.3, eyeY - 1.5, 1.5, 1.5); ctx.fill();
+      }
+    }
+
+    // Mouth / Beak
+    if (isChick || isOwl || isPenguin) {
+      ctx.fillStyle = '#ff922b';
+      ctx.beginPath();
+      ctx.moveTo(-6, -23);
+      ctx.lineTo(6, -23);
+      ctx.lineTo(0, -15);
+      ctx.closePath();
+      ctx.fill();
+    } else if (!(isMC && currentScene === 3)) {
+      ctx.strokeStyle = '#4a3525';
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+      if (gameState === STATE.CELEBRATE) {
+        ctx.fillStyle = '#ff758f';
+        ctx.beginPath();
+        ctx.arc(0, -16, 7.5, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, -17, 6, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawClappingHands(leftCol, rightCol, handsUp, clapAnim, isStaring) {
+    // When handsUp == 1, hands hover at chest height and strike together on clapAnim;
+    // When handsUp == 0, hands rest calmly down at lap/sides!
+    const restGap = 28;
+    const activeOpenGap = 21;
+    const strikeGap = 5;
+    const curClapGap = lerp(activeOpenGap, strikeGap, Math.pow(clapAnim, 0.6));
+    const gx = isStaring ? restGap : lerp(restGap, curClapGap, handsUp);
+    const hy = isStaring ? 43 : lerp(44, 22, handsUp);
+
+    ctx.fillStyle = leftCol;
+    drawEllipse(ctx, -gx, hy, 10.5, 9.5, -0.3 * handsUp);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(60, 40, 25, 0.22)';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.fillStyle = rightCol;
+    drawEllipse(ctx, gx, hy, 10.5, 9.5, 0.3 * handsUp);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cute tiny clap puff lines right when this character's hands pat together!
+    if (clapAnim > 0.55 && handsUp > 0.4 && !isStaring) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${clapAnim * 0.85})`;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      for (let i = -1; i <= 1; i++) {
+        const ang = -Math.PI * 0.5 + i * 0.55;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * 10, hy - 8 + Math.sin(ang) * 10);
+        ctx.lineTo(Math.cos(ang) * 17, hy - 8 + Math.sin(ang) * 17);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawBowtie(c, x, y, col) {
+    c.fillStyle = col;
+    c.beginPath();
+    c.moveTo(x, y); c.lineTo(x - 11, y - 6); c.lineTo(x - 11, y + 6); c.closePath(); c.fill();
+    c.beginPath();
+    c.moveTo(x, y); c.lineTo(x + 11, y - 6); c.lineTo(x + 11, y + 6); c.closePath(); c.fill();
+    drawEllipse(c, x, y, 3.5, 3.5);
+    c.fill();
+  }
+
+  function drawStarShape(c, cx, cy, outerR, innerR, points, color) {
+    c.fillStyle = color;
+    c.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i / (points * 2)) * TAU - Math.PI * 0.5;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+    c.fill();
+  }
+
+  // =========================================================
+  // Ambient & FX Particle Layers
+  // =========================================================
+  function drawAmbientParticles(sceneIdx) {
+    ambientParticles.forEach((p, idx) => {
+      if (sceneIdx === 3) {
+        // Pink fluttering Sakura petals in Graduation scene
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = idx % 2 === 0 ? 'rgba(255, 183, 197, 0.78)' : 'rgba(255, 214, 224, 0.72)';
+        drawEllipse(ctx, 0, 0, p.size * 1.15, p.size * 0.65);
+        ctx.fill();
+        ctx.restore();
+      } else if (sceneIdx === 1 && idx % 3 === 0) {
+        // Occasional gentle green leaf drifting outside/inside classroom light
+        if (p.x < 340) {
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = 'rgba(130, 210, 130, 0.45)';
+          drawEllipse(ctx, 0, 0, p.size * 1.1, p.size * 0.55);
+          ctx.fill();
+          ctx.restore();
+        }
+      } else {
+        // Warm floating dust motes / stage light sparkles
+        ctx.fillStyle = sceneIdx === 2 ? 'rgba(255, 238, 175, 0.35)' : 'rgba(255, 255, 240, 0.32)';
+        drawEllipse(ctx, p.x, p.y, p.size * 0.45, p.size * 0.45);
+        ctx.fill();
+      }
+    });
+  }
+
+  function drawFxLayer() {
+    // Shockwave rings
+    clapRings.forEach((r) => {
+      ctx.save();
+      ctx.strokeStyle = r.color;
+      ctx.globalAlpha = clamp(r.alpha, 0, 1);
+      ctx.lineWidth = r.width * clamp(r.alpha, 0.2, 1);
+      drawEllipse(ctx, r.x, r.y, r.r, r.r * 0.82);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // Impact spikes, early puffs & celebration stars
+    fxParticles.forEach((p) => {
+      const alpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (p.kind === 'spike') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.ang);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-p.size * 0.6, -5);
+        ctx.lineTo(p.size, 0);
+        ctx.lineTo(-p.size * 0.6, 5);
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.kind === 'puff') {
+        ctx.fillStyle = p.color;
+        drawEllipse(ctx, p.x, p.y, p.size, p.size);
+        ctx.fill();
+      } else if (p.kind === 'star') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        drawStarShape(ctx, 0, 0, p.size, p.size * 0.48, 5, p.color);
+      }
+      ctx.restore();
+    });
+
+    // Cute flying sweat drops from fidgeting / trembling hands
+    sweatDrops.forEach((s) => {
+      const alpha = clamp(s.life / s.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.9;
+      ctx.translate(s.x, s.y);
+      const ang = Math.atan2(s.vy, s.vx) + Math.PI * 0.5;
+      ctx.rotate(ang);
+      ctx.fillStyle = '#74c0fc';
+      ctx.beginPath();
+      ctx.moveTo(0, -s.size * 1.4);
+      ctx.quadraticCurveTo(s.size, 0, 0, s.size);
+      ctx.quadraticCurveTo(-s.size, 0, 0, -s.size * 1.4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  // =========================================================
+  // Player's Big Expressive Foreground Hands
+  // =========================================================
+  function drawPlayerHands() {
+    const h = playerHands;
+    const idleBob = (h.isWinningPose || h.isHolding) ? 0 : Math.sin(globalTime * 2.8) * 5;
+    const celebrateBounce = (gameState === STATE.CELEBRATE) ? Math.abs(Math.sin(globalTime * 8)) * 14 : 0;
+
+    // Fidget upward creep & twitch
+    const fidgetLift = h.urge * 56 + h.twitchAnim * 12;
+
+    // Trembling ("プルプル") jitter when holding hands down
+    const trembleAmp = h.isHolding ? (2.2 + h.gaman * 9.5) : 0;
+    const jitterX = trembleAmp > 0 ? Math.sin(globalTime * 58) * trembleAmp : (h.twitchAnim * Math.sin(globalTime * 45) * 5);
+    const jitterY = trembleAmp > 0 ? Math.cos(globalTime * 51) * trembleAmp * 0.55 : 0;
+
+    // Horizontal hand separation:
+    // Normal ~ 98px half-gap; narrows as urge rises; widens slightly when braced down; 0 on clap!
+    let halfGap = 96 - h.urge * 54 - h.twitchAnim * 14 + (h.isHolding ? 16 : 0);
+    if (h.isWinningPose) {
+      halfGap = 10;
+    } else if (h.clapAnim > 0.01) {
+      halfGap = lerp(halfGap, 10, Math.pow(h.clapAnim, 0.45));
+    }
+
+    const centerY = h.baseY - fidgetLift + h.pullY + idleBob - celebrateBounce + jitterY;
+    const centerX = h.baseX + jitterX;
+
+    // Wordless visual affordance on Round 1's first fidget if player hasn't discovered dragging down yet:
+    // soft translucent ripple rings drifting downward beneath the wrists
+    if (!playerHasDraggedEver && roundNumber === 0 && h.urge > 0.35 && !h.isHolding) {
+      const p = (globalTime * 1.3) % 1;
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(1 - p) * 0.5})`;
+      ctx.lineWidth = 4;
+      drawEllipse(ctx, h.baseX, centerY + 35 + p * 52, 85, 22);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Comic restless / trembling vibration arcs around hands
+    if (h.isHolding && h.gaman > 0.12) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 245, 220, ${0.35 + clamp(h.gaman, 0, 1) * 0.45})`;
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      const spread = halfGap + 78;
+      for (let k = 0; k < 2; k++) {
+        const off = k * 12;
+        ctx.beginPath();
+        ctx.arc(centerX - spread - off, centerY + 5, 28, Math.PI * 0.75, Math.PI * 1.25);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(centerX + spread + off, centerY + 5, 28, -Math.PI * 0.25, Math.PI * 0.25);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (h.urge > 0.28 && !h.isWinningPose) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 255, 255, ${h.urge * 0.7})`;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      const spread = halfGap + 72;
+      ctx.beginPath();
+      ctx.arc(centerX - spread, centerY - 12, 22, Math.PI * 0.8, Math.PI * 1.2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(centerX + spread, centerY - 12, 22, -Math.PI * 0.2, Math.PI * 0.2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Warm skin tone that blushes slightly rosy with effort as "gaman" (endurance) builds!
+    const effort = h.isHolding ? clamp(h.gaman, 0, 1) : 0;
+    const skinR = Math.round(lerp(255, 255, effort));
+    const skinG = Math.round(lerp(214, 182, effort));
+    const skinB = Math.round(lerp(182, 168, effort));
+    const skinCol = `rgb(${skinR}, ${skinG}, ${skinB})`;
+    const skinOutline = `rgb(${Math.round(lerp(196, 185, effort))}, ${Math.round(lerp(138, 105, effort))}, 102)`;
+
+    // Draw Left Hand (-1) and Right Hand (+1)
+    drawSingleBigHand(-1, centerX - halfGap, centerY, halfGap, skinCol, skinOutline, h);
+    drawSingleBigHand(1, centerX + halfGap, centerY, halfGap, skinCol, skinOutline, h);
+  }
+
+  function drawSingleBigHand(side, hx, hy, halfGap, skinCol, outlineCol, h) {
+    // side: -1 = left hand, +1 = right hand
+    ctx.save();
+
+    // Angle inward when clapping, outward slightly when braced back
+    const baseTilt = side * (-0.24 + (96 - halfGap) * 0.0022 - (h.isHolding ? 0.08 : 0));
+    const squashX = (h.isWinningPose || h.clapAnim > 0.5) ? 0.92 : 1.0;
+    const squashY = (h.isWinningPose || h.clapAnim > 0.5) ? 1.06 : 1.0;
+
+    // Sleeve / Wrist extending cleanly below bottom of screen
+    const anchorX = 600 + side * 155;
+    const anchorY = STAGE_H + 130;
+    ctx.strokeStyle = '#ff8fab';
+    ctx.lineWidth = 66;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(anchorX, anchorY);
+    ctx.lineTo(hx + side * 16, hy + 46);
+    ctx.stroke();
+
+    // Cozy cream cuff band
+    ctx.save();
+    ctx.translate(hx + side * 14, hy + 44);
+    ctx.rotate(baseTilt);
+    roundRectPath(ctx, -38, -10, 76, 26, 12);
+    ctx.fillStyle = '#fff3b0';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#e09f3e';
+    ctx.stroke();
+    ctx.restore();
+
+    // Chubby 5-year-old Hand & Fingers
+    ctx.translate(hx, hy);
+    ctx.rotate(baseTilt);
+    ctx.scale(squashX, squashY);
+
+    ctx.fillStyle = skinCol;
+    ctx.strokeStyle = outlineCol;
+    ctx.lineWidth = 3.5;
+
+    // 4 plump fingers fanning slightly at top
+    const fingerSpecs = [
+      { ox: -22 * side, oy: -42, rx: 11, ry: 26, rot: -0.14 * side },
+      { ox: -7 * side,  oy: -50, rx: 11.5, ry: 30, rot: -0.04 * side },
+      { ox: 9 * side,   oy: -47, rx: 11, ry: 28, rot: 0.06 * side },
+      { ox: 23 * side,  oy: -37, rx: 10, ry: 23, rot: 0.17 * side }
+    ];
+    fingerSpecs.forEach((f) => {
+      drawEllipse(ctx, f.ox, f.oy, f.rx, f.ry, f.rot);
+      ctx.fill();
+      ctx.stroke();
+    });
+
+    // Thumb facing inward toward the other hand!
+    drawEllipse(ctx, -side * 34, -8, 13, 24, -side * 0.58);
+    ctx.fill();
+    ctx.stroke();
+
+    // Rounded Palm covering inner finger joins seamlessly
+    drawEllipse(ctx, 0, -6, 37, 38);
+    ctx.fill();
+
+    // Outer palm contour arc
+    ctx.beginPath();
+    ctx.arc(0, -6, 37, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+
+    // Soft rosy palm dimple
+    ctx.fillStyle = 'rgba(255, 140, 140, 0.24)';
+    drawEllipse(ctx, -side * 5, -4, 17, 15);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Soft Iris Transition Between Scenes
+  // =========================================================
+  function drawIrisTransition(prog, bx, by) {
+    const maxR = 920;
+    const r = Math.max(0.1, (1 - Math.pow(prog, 1.4)) * maxR);
+
+    ctx.save();
+    ctx.fillStyle = '#2b2129';
+    ctx.beginPath();
+    ctx.rect(-bx, -by, STAGE_W + bx * 2, STAGE_H + by * 2);
+    ctx.arc(600, 430, r, 0, TAU, true);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // =========================================================
+  // Boot & Main Animation Frame
+  // =========================================================
+  setupRound(false);
+
+  let lastTime = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - lastTime) * 0.001, 0.05);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
