@@ -1,0 +1,2805 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>しずかな カフェの ストロー ぶくぶく</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2b1d16;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // Logical landscape stage tailored for iPad landscape
+  const STAGE_W = 1280;
+  const STAGE_H = 880;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    canvas.width = Math.max(1, Math.floor(vw * dpr));
+    canvas.height = Math.max(1, Math.floor(vh * dpr));
+    viewScale = Math.min(vw / STAGE_W, vh / STAGE_H);
+    viewOffsetX = (vw - STAGE_W * viewScale) * 0.5;
+    viewOffsetY = (vh - STAGE_H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function clientToStage(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  // Safe drawing helpers
+  function safeArc(x, y, r, s = 0, e = Math.PI * 2, ccw = false) {
+    ctx.arc(x, y, Math.max(0.01, r), s, e, ccw);
+  }
+
+  function safeEllipse(x, y, rx, ry, rot = 0, s = 0, e = Math.PI * 2, ccw = false) {
+    ctx.ellipse(x, y, Math.max(0.01, rx), Math.max(0.01, ry), rot, s, e, ccw);
+  }
+
+  function roundRectPath(x, y, w, h, r) {
+    const rr = Math.max(0, Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function clamp(v, min, max) {
+    return v < min ? min : (v > max ? max : v);
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  // Gentle WebAudio synthesizer (no external audio files, soft & quiet)
+  const audio = {
+    ctx: null,
+    master: null,
+    ambientGain: null,
+    ambientTimer: 2.2,
+    chordIndex: 0,
+
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -24;
+        comp.ratio.value = 6;
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.22;
+
+        this.ambientGain = this.ctx.createGain();
+        this.ambientGain.gain.value = 0.7;
+
+        this.ambientGain.connect(this.master);
+        this.master.connect(comp);
+        comp.connect(this.ctx.destination);
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    },
+
+    setDuck(isBubbling) {
+      if (!this.ctx || !this.ambientGain) return;
+      const now = this.ctx.currentTime;
+      this.ambientGain.gain.cancelScheduledValues(now);
+      this.ambientGain.gain.setTargetAtTime(isBubbling ? 0.001 : 0.7, now, isBubbling ? 0.02 : 0.35);
+    },
+
+    playBubble(sizeFactor = 0.5) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      const dur = lerp(0.055, 0.09, sizeFactor);
+      const baseFreq = lerp(340, 205, sizeFactor) * (0.94 + Math.random() * 0.14);
+      const endFreq = baseFreq * lerp(1.62, 1.42, sizeFactor);
+
+      const osc = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      const gain2 = this.ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(baseFreq * 1.95, now);
+      osc2.frequency.exponentialRampToValueAtTime(endFreq * 2.05, now + dur);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(980, now);
+
+      const peak = lerp(0.042, 0.068, sizeFactor);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(peak, now + dur * 0.28);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      gain2.gain.setValueAtTime(0.0001, now);
+      gain2.gain.exponentialRampToValueAtTime(peak * 0.22, now + dur * 0.35);
+      gain2.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      osc.connect(filter);
+      osc2.connect(gain2);
+      gain2.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+
+      osc.start(now);
+      osc2.start(now);
+      osc.stop(now + dur + 0.01);
+      osc2.stop(now + dur + 0.01);
+    },
+
+    playGlassBottomTouch() {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(430, now + 0.045);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.025, now + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.055);
+    },
+
+    playStareFreeze() {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(310, now);
+      osc.frequency.exponentialRampToValueAtTime(275, now + 0.06);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.022, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.07);
+    },
+
+    playResumeCafe() {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      const notes = [349.23, 440.0]; // F4 -> A4 gentle sigh
+      notes.forEach((freq, idx) => {
+        const t = now + idx * 0.075;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.018, t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+        osc.connect(gain);
+        gain.connect(this.master);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+    },
+
+    playCollectChime(step = 0) {
+      if (!this.ctx || this.ctx.state !== 'running') return;
+      const scale = [523.25, 587.33, 698.46, 880.0, 1046.5]; // F major pentatonic
+      const freq = scale[Math.abs(step) % scale.length];
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.028, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.38);
+    },
+
+    updateAmbient(dt, isBubbling) {
+      if (!this.ctx || this.ctx.state !== 'running' || isBubbling) return;
+      this.ambientTimer -= dt;
+      if (this.ambientTimer <= 0) {
+        this.ambientTimer = 2.8 + Math.random() * 2.6;
+        const now = this.ctx.currentTime;
+        if (Math.random() < 0.38) {
+          // Distant soft porcelain teacup clink
+          [1396.9, 1975.5].forEach((f, i) => {
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            const t = now + i * 0.05;
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(f, t);
+            g.gain.setValueAtTime(0.0001, t);
+            g.gain.linearRampToValueAtTime(0.008, t + 0.006);
+            g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+            osc.connect(g);
+            g.connect(this.ambientGain);
+            osc.start(t);
+            osc.stop(t + 0.18);
+          });
+        } else {
+          // Quiet warm cafe Rhodes-like breath note in F major pentatonic
+          const chords = [
+            [174.61, 261.63, 440.0],
+            [196.00, 293.66, 440.0],
+            [220.00, 349.23, 523.25],
+            [146.83, 261.63, 392.0]
+          ];
+          const chord = chords[this.chordIndex % chords.length];
+          this.chordIndex++;
+          chord.forEach((f) => {
+            const osc = this.ctx.createOscillator();
+            const flt = this.ctx.createBiquadFilter();
+            const g = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(f, now);
+            flt.type = 'lowpass';
+            flt.frequency.setValueAtTime(480, now);
+            g.gain.setValueAtTime(0.0001, now);
+            g.gain.linearRampToValueAtTime(0.011, now + 0.6);
+            g.gain.exponentialRampToValueAtTime(0.0001, now + 2.4);
+            osc.connect(flt);
+            flt.connect(g);
+            g.connect(this.ambientGain);
+            osc.start(now);
+            osc.stop(now + 2.5);
+          });
+        }
+      }
+    }
+  };
+
+  // Cup & Straw metrics
+  const CUP = {
+    x: 640,
+    topY: 546,
+    bottomY: 782,
+    topRx: 106,
+    topRy: 27,
+    bottomRx: 72,
+    bottomRy: 20,
+    puddleBaseY: 754
+  };
+
+  // Game State
+  const state = {
+    time: 0,
+    clockSeconds: 10 * 3600 + 10 * 60 + 25,
+    idleTime: 0,
+    hasBubbledOnce: false,
+
+    // Straw mechanics: press = 0 (floating above puddle) -> 1 (pressed against bottom)
+    strawPress: 0,
+    strawXOffset: 0,      // -45..+45 across cup bottom
+    strawTopTilt: 16,
+    isDraggingStraw: false,
+    activePointerId: null,
+    grabStartY: 0,
+    grabStartX: 0,
+    grabInitialPress: 0,
+    grabInitialXOffset: 0,
+    holdDurationOnStraw: 0,
+    wasAtBottom: false,
+
+    // Bubbling & Stare state
+    isBubbling: false,
+    wasBubbling: false,
+    currentBoutDuration: 0,
+    continuousRewardTimer: 0,
+    bubbleSpawnTimer: 0,
+    stareBlend: 0,         // 0 = normal cafe daily life, 1 = deadpan frozen stare
+    clockBirdPeek: 0,      // 0..1 peeks out when holding > 3.2s
+    crumbDroppedInBout: false,
+
+    // Persistent traces
+    foamLevel: 0,          // 0..165 px height of accumulated foam
+    maxFoamEver: 0,
+    foamRings: [],         // inner glass suds marks at past peak levels
+    persistentFoam: [],    // soft creamy foam spheres inside cup
+    liveBubbles: [],       // active rising bubbles in liquid
+    splashParticles: [],   // tiny droplets flying from rim
+    condensationDrops: [], // drops sliding down outside of glass
+    coasterWetSpots: [],   // damp stains on lace coaster
+    tableDrops: [],        // water drops on wooden table that slowly spread
+    tableFoamPuffs: [],    // escaped foam puffs sitting on coaster/table
+    fallingCrumb: null,
+
+    // Ambient world
+    clouds: [],
+    leaves: [],
+    passersby: [],
+    passerbySpawnTimer: 0.5,
+    steamWisps: [],
+    steamTimer: 0,
+    dustMotes: [],
+
+    // Collections (left = bubble bouts, right = character stares)
+    bubbleCount: 0,
+    leftRackBounce: 0,
+    gazeRecords: [
+      { id: 'bear',    unlocked: false, count: 0, bounce: 0, srcX: 640,  srcY: 280 },
+      { id: 'rabbit',  unlocked: false, count: 0, bounce: 0, srcX: 255,  srcY: 385 },
+      { id: 'cat',     unlocked: false, count: 0, bounce: 0, srcX: 448,  srcY: 350 },
+      { id: 'hamster', unlocked: false, count: 0, bounce: 0, srcX: 835,  srcY: 348 },
+      { id: 'shiba',   unlocked: false, count: 0, bounce: 0, srcX: 1025, srcY: 385 },
+      { id: 'penguin', unlocked: false, count: 0, bounce: 0, srcX: 380,  srcY: 300 },
+      { id: 'bird',    unlocked: false, count: 0, bounce: 0, srcX: 640,  srcY: 96  }
+    ],
+    totalStareEvents: 0,
+    flyingTokens: [],
+    penguinRewardedInBout: false,
+    birdRewardedInBout: false
+  };
+
+  // Initialize ambient elements
+  for (let i = 0; i < 6; i++) {
+    state.clouds.push({
+      x: 150 + i * 210,
+      y: 115 + (i % 3) * 34,
+      scale: 0.7 + (i % 3) * 0.22,
+      speed: 7 + (i % 2) * 4
+    });
+  }
+
+  for (let i = 0; i < 16; i++) {
+    state.leaves.push({
+      x: 200 + Math.random() * 900,
+      y: 80 + Math.random() * 350,
+      vx: 14 + Math.random() * 18,
+      vy: 18 + Math.random() * 20,
+      phase: Math.random() * Math.PI * 2,
+      color: ['#e89c4a', '#d96b43', '#f0be5b'][i % 3],
+      size: 5 + Math.random() * 4
+    });
+  }
+
+  for (let i = 0; i < 28; i++) {
+    state.dustMotes.push({
+      x: 180 + Math.random() * 920,
+      y: 80 + Math.random() * 540,
+      r: 1.3 + Math.random() * 2.2,
+      phase: Math.random() * Math.PI * 2,
+      speedY: -4 - Math.random() * 6,
+      speedX: 3 + Math.random() * 5
+    });
+  }
+
+  for (let i = 0; i < 6; i++) {
+    state.condensationDrops.push({
+      t: Math.random() * 0.75, // 0 = near top, 1 = reaches coaster
+      angle: -0.78 + (i / 5) * 1.56,
+      r: 2.2 + Math.random() * 1.8,
+      speed: 0.018 + Math.random() * 0.02,
+      trail: []
+    });
+  }
+
+  function spawnPasserby(initialX = null) {
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const types = ['penguin', 'deer', 'fox', 'poodle'];
+    const type = types[Math.floor(Math.random() * types.length)];
+    state.passersby.push({
+      type,
+      dir,
+      x: initialX !== null ? initialX : (dir > 0 ? 150 : 1130),
+      y: 358 + (Math.random() * 10 - 5),
+      speed: 36 + Math.random() * 18,
+      walkPhase: Math.random() * Math.PI * 2,
+      peeking: 0
+    });
+  }
+  spawnPasserby(340);
+  spawnPasserby(910);
+
+  // Spawn visual collection flying token
+  function spawnBubbleToken() {
+    const strawPos = getStrawGeometry();
+    state.flyingTokens.push({
+      kind: 'bubble',
+      x: strawPos.tipX,
+      y: CUP.topY + 20,
+      startX: strawPos.tipX,
+      startY: CUP.topY + 20,
+      targetX: 62,
+      targetY: clamp(155 + (state.bubbleCount % 14) * 42, 150, 740),
+      t: 0,
+      dur: 0.65,
+      hue: (state.bubbleCount * 38) % 360
+    });
+  }
+
+  function spawnGazeToken(index, customSrcX = null, customSrcY = null) {
+    const rec = state.gazeRecords[index];
+    const slotY = 148 + index * 86;
+    state.flyingTokens.push({
+      kind: 'gaze',
+      gazeIndex: index,
+      x: customSrcX !== null ? customSrcX : rec.srcX,
+      y: customSrcY !== null ? customSrcY : rec.srcY,
+      startX: customSrcX !== null ? customSrcX : rec.srcX,
+      startY: customSrcY !== null ? customSrcY : rec.srcY,
+      targetX: 1218,
+      targetY: slotY,
+      t: 0,
+      dur: 0.72
+    });
+  }
+
+  // Straw geometry helper
+  function getStrawGeometry() {
+    // press = 0 -> tip hovers at y=710 (44px above puddle surface ~754)
+    // press = 1 -> tip touches cup floor at y=772 (submerged inside puddle!)
+    const tipY = lerp(708, 773, state.strawPress);
+    const tipX = CUP.x + state.strawXOffset;
+    const bendX = CUP.x + state.strawXOffset * 0.45 + state.strawTopTilt;
+    const bendY = lerp(455, 492, state.strawPress);
+    const mouthX = bendX + 46 + state.strawXOffset * 0.18;
+    const mouthY = bendY - lerp(38, 24, state.strawPress);
+    return { tipX, tipY, bendX, bendY, mouthX, mouthY };
+  }
+
+  // Persistent trace creators
+  function addPersistentFoamBubble(x, y) {
+    state.foamLevel = Math.min(172, state.foamLevel + 1.35);
+    if (state.foamLevel > state.maxFoamEver + 8) {
+      state.maxFoamEver = state.foamLevel;
+      state.foamRings.push({
+        level: state.foamLevel,
+        alpha: 0.55
+      });
+      if (state.foamRings.length > 7) state.foamRings.shift();
+    }
+
+    const frac = clamp((CUP.puddleBaseY - y + state.foamLevel * 0.7) / 210, 0, 1);
+    const maxRx = lerp(CUP.bottomRx - 10, CUP.topRx - 10, frac);
+    const fx = CUP.x + clamp((x - CUP.x) + (Math.random() - 0.5) * 78, -maxRx, maxRx);
+    const fy = CUP.puddleBaseY - Math.random() * Math.max(8, state.foamLevel);
+
+    state.persistentFoam.push({
+      relX: (fx - CUP.x) / Math.max(1, maxRx),
+      heightFrac: Math.random(),
+      r: 7 + Math.random() * 9.5,
+      tint: Math.random() < 0.45 ? '#fff8fa' : '#ffe8ef',
+      wobblePhase: Math.random() * Math.PI * 2
+    });
+    if (state.persistentFoam.length > 105) {
+      state.persistentFoam.shift();
+    }
+
+    // Overflowing fluffy foam puff onto table/coaster when cup is super foamy
+    if (state.foamLevel > 148 && Math.random() < 0.16 && state.tableFoamPuffs.length < 22) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 85 + Math.random() * 80;
+      state.tableFoamPuffs.push({
+        x: CUP.x + Math.cos(angle) * dist,
+        y: CUP.bottomY + 4 + Math.sin(angle) * (dist * 0.34),
+        r: 7 + Math.random() * 7,
+        phase: Math.random() * Math.PI * 2
+      });
+    }
+  }
+
+  function spawnSplashDroplet(originX, originY) {
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const targetDistX = side * (78 + Math.random() * 145);
+    const targetY = CUP.bottomY - 12 + Math.random() * 68;
+    state.splashParticles.push({
+      x: originX,
+      y: originY,
+      vx: targetDistX * 1.45,
+      vy: -135 - Math.random() * 95,
+      targetY,
+      r: 2.5 + Math.random() * 2.4
+    });
+  }
+
+  function addTableWaterDrop(x, y, baseR) {
+    // Merge if close to existing table drop so puddles naturally widen
+    for (let i = 0; i < state.tableDrops.length; i++) {
+      const d = state.tableDrops[i];
+      const dx = d.x - x;
+      const dy = (d.y - y) * 2.2;
+      if (dx * dx + dy * dy < (d.targetR + baseR + 10) ** 2) {
+        d.targetR = Math.min(36, Math.hypot(d.targetR, baseR * 0.85) + 1.8);
+        d.x = lerp(d.x, x, 0.25);
+        d.y = lerp(d.y, y, 0.25);
+        d.freshness = 1;
+        return;
+      }
+    }
+    state.tableDrops.push({
+      x: clamp(x, 220, 1060),
+      y: clamp(y, 725, 858),
+      r: baseR * 0.7,
+      targetR: baseR * (1.7 + Math.random() * 0.7),
+      seed: Math.random() * 10,
+      freshness: 1
+    });
+    if (state.tableDrops.length > 75) {
+      state.tableDrops.shift();
+    }
+  }
+
+  // Input Handling (Tap & Drag only, multi-touch safe)
+  function onPointerDown(e) {
+    e.preventDefault();
+    audio.init();
+    const pt = clientToStage(e.clientX, e.clientY);
+    state.idleTime = 0;
+
+    // Check collection rails tap interaction (playful chime & wiggle)
+    if (pt.x < 118 && state.bubbleCount > 0) {
+      state.leftRackBounce = 1;
+      audio.playCollectChime(state.bubbleCount);
+      return;
+    }
+    if (pt.x > 1162) {
+      const idx = Math.floor((pt.y - 106) / 86);
+      if (idx >= 0 && idx < state.gazeRecords.length && state.gazeRecords[idx].unlocked) {
+        state.gazeRecords[idx].bounce = 1;
+        audio.playCollectChime(idx + 1);
+        return;
+      }
+    }
+
+    // Check generous straw & cup touch region
+    const straw = getStrawGeometry();
+    const nearStrawTop = Math.hypot(pt.x - straw.bendX, pt.y - straw.bendY) < 135 ||
+                         Math.hypot(pt.x - straw.mouthX, pt.y - straw.mouthY) < 120;
+    const nearCupBody = Math.abs(pt.x - CUP.x) < 168 && pt.y > 410 && pt.y < 845;
+
+    if ((nearStrawTop || nearCupBody) && state.activePointerId === null) {
+      state.activePointerId = e.pointerId;
+      state.isDraggingStraw = true;
+      state.grabStartX = pt.x;
+      state.grabStartY = pt.y;
+      state.grabInitialPress = state.strawPress;
+      state.grabInitialXOffset = state.strawXOffset;
+      state.holdDurationOnStraw = 0;
+
+      // If touching directly near the bottom of the cup, press right down smoothly
+      if (pt.y > 715) {
+        state.grabInitialPress = Math.max(state.grabInitialPress, 0.78);
+      }
+
+      if (canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    if (!state.isDraggingStraw || e.pointerId !== state.activePointerId) return;
+    e.preventDefault();
+    state.idleTime = 0;
+    const pt = clientToStage(e.clientX, e.clientY);
+    const dy = pt.y - state.grabStartY;
+    const dx = pt.x - state.grabStartX;
+
+    // Dragging downward pushes the straw to the bottom (60px full stroke)
+    const targetPress = clamp(state.grabInitialPress + dy / 56, 0, 1);
+    state.strawPress = Math.max(targetPress, state.strawPress * 0.25 + targetPress * 0.75);
+    state.strawXOffset = clamp(state.grabInitialXOffset + dx * 0.65, -46, 46);
+  }
+
+  function onPointerUp(e) {
+    if (e.pointerId !== state.activePointerId) return;
+    e.preventDefault();
+    finishStrawHold();
+  }
+
+  function finishStrawHold() {
+    if (state.isBubbling && state.currentBoutDuration >= 0.12) {
+      state.bubbleCount++;
+      spawnBubbleToken();
+    }
+    state.isDraggingStraw = false;
+    state.activePointerId = null;
+    state.holdDurationOnStraw = 0;
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  canvas.addEventListener('pointermove', onPointerMove, { passive: false });
+  canvas.addEventListener('pointerup', onPointerUp, { passive: false });
+  canvas.addEventListener('pointercancel', onPointerUp, { passive: false });
+  window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // Main Update Loop
+  function update(dt) {
+    state.time += dt;
+    state.clockSeconds += dt;
+    state.idleTime += dt;
+
+    // Handle straw press & buoyant rebound
+    if (state.isDraggingStraw) {
+      state.holdDurationOnStraw += dt;
+      // If child already pushed straw partway or holds finger pressing down on straw,
+      // gently yield downward so both "drag down & hold" and "press/tap & hold at bottom" feel effortless
+      if (state.strawPress > 0.55 || state.holdDurationOnStraw > 0.22) {
+        state.strawPress = clamp(state.strawPress + dt * 3.4, 0, 1);
+      }
+    } else {
+      // Gentle buoyancy lifts straw slightly off the bottom when finger lifts
+      state.strawPress = Math.max(0, state.strawPress - dt * 0.85);
+      state.strawXOffset = lerp(state.strawXOffset, 0, Math.min(1, dt * 1.4));
+      state.wasAtBottom = false;
+    }
+
+    // Soft glass tap sound when straw tip hits bottom floor
+    if (state.strawPress >= 0.88 && !state.wasAtBottom && state.isDraggingStraw) {
+      state.wasAtBottom = true;
+      audio.playGlassBottomTouch();
+    } else if (state.strawPress < 0.72) {
+      state.wasAtBottom = false;
+    }
+
+    // Bubbling condition: finger held AND straw pressed against cup bottom
+    const nowBubbling = state.isDraggingStraw && state.strawPress >= 0.88;
+    state.wasBubbling = state.isBubbling;
+    state.isBubbling = nowBubbling;
+
+    if (state.isBubbling && !state.wasBubbling) {
+      // Start of a new bukubuku! Everyone freezes and turns!
+      state.hasBubbledOnce = true;
+      state.currentBoutDuration = 0;
+      state.continuousRewardTimer = 0;
+      state.bubbleSpawnTimer = 0;
+      state.crumbDroppedInBout = false;
+      state.penguinRewardedInBout = false;
+      state.birdRewardedInBout = false;
+
+      audio.setDuck(true);
+      audio.playStareFreeze();
+
+      // Record gaze from the 5 cafe regulars
+      state.totalStareEvents++;
+      for (let i = 0; i < 5; i++) {
+        spawnGazeToken(i);
+      }
+    } else if (!state.isBubbling && state.wasBubbling) {
+      // Finger lifted -> instant return to peaceful daily cafe life
+      audio.setDuck(false);
+      audio.playResumeCafe();
+    }
+
+    audio.updateAmbient(dt, state.isBubbling);
+
+    // Stare & escalation blend
+    if (state.isBubbling) {
+      state.currentBoutDuration += dt;
+      state.continuousRewardTimer += dt;
+      state.stareBlend = lerp(state.stareBlend, 1, Math.min(1, dt * 18));
+
+      // Long continuous bubbling earns extra bubble tokens along the way too
+      if (state.continuousRewardTimer >= 1.45) {
+        state.continuousRewardTimer -= 1.45;
+        state.bubbleCount++;
+        spawnBubbleToken();
+      }
+
+      // Hamster drops a tiny cookie crumb in stunned silence after 1.7s
+      if (state.currentBoutDuration > 1.7 && !state.crumbDroppedInBout) {
+        state.crumbDroppedInBout = true;
+        state.fallingCrumb = { x: 842, y: 368, vy: 12, alpha: 1 };
+      }
+
+      // Clock bird silently peeks out after 3.1s
+      if (state.currentBoutDuration > 3.1) {
+        state.clockBirdPeek = lerp(state.clockBirdPeek, 1, Math.min(1, dt * 6));
+        if (!state.birdRewardedInBout && state.clockBirdPeek > 0.7) {
+          state.birdRewardedInBout = true;
+          spawnGazeToken(6, 640, 96);
+        }
+      }
+
+      // Spawn bukubuku bubbles & gentle bubble sounds
+      state.bubbleSpawnTimer -= dt;
+      if (state.bubbleSpawnTimer <= 0) {
+        state.bubbleSpawnTimer = 0.075 + Math.random() * 0.065;
+        const straw = getStrawGeometry();
+        const sizeFactor = Math.random();
+        audio.playBubble(sizeFactor);
+
+        const count = 1 + (Math.random() < 0.55 ? 1 : 0);
+        for (let i = 0; i < count; i++) {
+          state.liveBubbles.push({
+            x: straw.tipX + (Math.random() - 0.5) * 14,
+            y: straw.tipY - 2,
+            vx: (Math.random() - 0.5) * 34,
+            vy: -78 - Math.random() * 58,
+            r: 4.5 + Math.random() * 6.5,
+            life: 0
+          });
+        }
+
+        // Occasional tiny mist droplet splashing out onto the wooden table
+        if (Math.random() < 0.34) {
+          const splashOriginY = Math.max(CUP.topY + 4, CUP.puddleBaseY - state.foamLevel * 0.85);
+          spawnSplashDroplet(straw.tipX + (Math.random() - 0.5) * 28, splashOriginY);
+        }
+      }
+    } else {
+      state.stareBlend = lerp(state.stareBlend, 0, Math.min(1, dt * 6.5));
+      state.clockBirdPeek = lerp(state.clockBirdPeek, 0, Math.min(1, dt * 7));
+      // Very slow settling of excess foam height while leaving permanent suds rings & base foam
+      if (state.foamLevel > 26) {
+        state.foamLevel = Math.max(26, state.foamLevel - dt * 0.9);
+      }
+    }
+
+    // Update active bubbles inside cup
+    const surfaceY = CUP.puddleBaseY - Math.min(34, state.foamLevel * 0.25);
+    for (let i = state.liveBubbles.length - 1; i >= 0; i--) {
+      const b = state.liveBubbles[i];
+      b.life += dt;
+      b.x += b.vx * dt + Math.sin(state.time * 12 + i) * 12 * dt;
+      b.y += b.vy * dt;
+      b.x = clamp(b.x, CUP.x - CUP.bottomRx + 10, CUP.x + CUP.bottomRx - 10);
+      if (b.y <= surfaceY || b.life > 0.65) {
+        addPersistentFoamBubble(b.x, b.y);
+        state.liveBubbles.splice(i, 1);
+      }
+    }
+
+    // Update splash droplets -> turn into spreading table water drops
+    for (let i = state.splashParticles.length - 1; i >= 0; i--) {
+      const sp = state.splashParticles[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 420 * dt;
+      if (sp.y >= sp.targetY && sp.vy > 0) {
+        addTableWaterDrop(sp.x, sp.targetY, sp.r * 1.9);
+        state.splashParticles.splice(i, 1);
+      }
+    }
+
+    // Spread table water drops gradually over time (persistent trace)
+    for (let i = 0; i < state.tableDrops.length; i++) {
+      const td = state.tableDrops[i];
+      td.r = lerp(td.r, td.targetR, Math.min(1, dt * 0.32));
+      td.freshness = Math.max(0, td.freshness - dt * 0.12);
+    }
+
+    // Glass exterior condensation trickling onto coaster
+    for (let i = 0; i < state.condensationDrops.length; i++) {
+      const cd = state.condensationDrops[i];
+      const speedBoost = state.isBubbling ? 1.8 : 1.0;
+      cd.t += cd.speed * speedBoost * dt;
+      if (Math.random() < dt * 3.5) {
+        cd.trail.push({ t: cd.t, angle: cd.angle });
+        if (cd.trail.length > 9) cd.trail.shift();
+      }
+      if (cd.t >= 0.98) {
+        // Leave damp spot on lace coaster
+        const spotX = CUP.x + Math.sin(cd.angle) * (CUP.bottomRx + 6);
+        const spotY = CUP.bottomY + Math.cos(cd.angle) * (CUP.bottomRy * 0.85);
+        if (state.coasterWetSpots.length < 28) {
+          state.coasterWetSpots.push({ x: spotX, y: spotY, r: 5, targetR: 15 + Math.random() * 10 });
+        }
+        cd.t = 0.06 + Math.random() * 0.18;
+        cd.angle = -0.82 + Math.random() * 1.64;
+        cd.trail = [];
+      }
+    }
+    for (let i = 0; i < state.coasterWetSpots.length; i++) {
+      const ws = state.coasterWetSpots[i];
+      ws.r = lerp(ws.r, ws.targetR, Math.min(1, dt * 0.4));
+    }
+
+    // Falling cookie crumb
+    if (state.fallingCrumb) {
+      state.fallingCrumb.y += state.fallingCrumb.vy * dt;
+      state.fallingCrumb.vy += 150 * dt;
+      if (state.fallingCrumb.y > 462) {
+        state.fallingCrumb.y = 462;
+        state.fallingCrumb.vy = 0;
+      }
+    }
+
+    // Ambient world ALWAYS moving (clouds, leaves, passersby, steam, dust, clock)
+    for (const c of state.clouds) {
+      c.x += c.speed * dt;
+      if (c.x > 1180) c.x = 120;
+    }
+
+    for (const lf of state.leaves) {
+      lf.x += (lf.vx + Math.sin(state.time * 2 + lf.phase) * 14) * dt;
+      lf.y += lf.vy * dt;
+      if (lf.y > 435 || lf.x > 1120) {
+        lf.x = 210 + Math.random() * 820;
+        lf.y = 75;
+      }
+    }
+
+    state.passerbySpawnTimer -= dt;
+    if (state.passerbySpawnTimer <= 0 && state.passersby.length < 4) {
+      state.passerbySpawnTimer = 4.2 + Math.random() * 3.5;
+      spawnPasserby();
+    }
+
+    for (let i = state.passersby.length - 1; i >= 0; i--) {
+      const p = state.passersby[i];
+      const inLeftWindow = p.x > 275 && p.x < 485;
+      const inRightWindow = p.x > 795 && p.x < 1005;
+      const shouldStopAndStare = state.isBubbling && state.currentBoutDuration > 2.25 && (inLeftWindow || inRightWindow);
+
+      if (shouldStopAndStare) {
+        p.peeking = lerp(p.peeking, 1, Math.min(1, dt * 7));
+        if (!state.penguinRewardedInBout && p.peeking > 0.7) {
+          state.penguinRewardedInBout = true;
+          spawnGazeToken(5, p.x, p.y - 36);
+        }
+      } else {
+        p.peeking = lerp(p.peeking, 0, Math.min(1, dt * 6));
+        p.x += p.dir * p.speed * dt;
+        p.walkPhase += dt * 7.5;
+      }
+
+      if (p.x < 110 || p.x > 1170) {
+        state.passersby.splice(i, 1);
+      }
+    }
+
+    // Rising coffee/tea steam curls (continues rising quietly even during frozen silence!)
+    state.steamTimer -= dt;
+    if (state.steamTimer <= 0) {
+      state.steamTimer = 0.28;
+      const sources = [
+        { x: 696, y: 392 }, // Barista kettle/cup
+        { x: 312, y: 468 }, // Rabbit teacup
+        { x: 492, y: 432 }, // Cat mug
+        { x: 966, y: 468 }  // Shiba coffee cup
+      ];
+      const src = sources[Math.floor(Math.random() * sources.length)];
+      state.steamWisps.push({
+        x: src.x + (Math.random() - 0.5) * 6,
+        y: src.y,
+        vy: -18 - Math.random() * 10,
+        phase: Math.random() * Math.PI * 2,
+        life: 0,
+        maxLife: 2.1 + Math.random() * 0.7,
+        r: 4 + Math.random() * 4
+      });
+    }
+
+    for (let i = state.steamWisps.length - 1; i >= 0; i--) {
+      const sw = state.steamWisps[i];
+      sw.life += dt;
+      sw.y += sw.vy * dt;
+      sw.x += Math.sin(state.time * 2.4 + sw.phase) * 9 * dt;
+      sw.r += dt * 3.5;
+      if (sw.life >= sw.maxLife) {
+        state.steamWisps.splice(i, 1);
+      }
+    }
+
+    for (const dm of state.dustMotes) {
+      dm.x += (dm.speedX + Math.sin(state.time + dm.phase) * 4) * dt;
+      dm.y += dm.speedY * dt;
+      if (dm.y < 70) {
+        dm.y = 600;
+        dm.x = 200 + Math.random() * 880;
+      }
+      if (dm.x > 1120) dm.x = 180;
+    }
+
+    // Collection flying tokens & bounce animations
+    state.leftRackBounce = Math.max(0, state.leftRackBounce - dt * 3.2);
+    for (const rec of state.gazeRecords) {
+      rec.bounce = Math.max(0, rec.bounce - dt * 3.2);
+    }
+
+    for (let i = state.flyingTokens.length - 1; i >= 0; i--) {
+      const tk = state.flyingTokens[i];
+      tk.t += dt / tk.dur;
+      if (tk.t >= 1) {
+        if (tk.kind === 'bubble') {
+          state.leftRackBounce = 1;
+          audio.playCollectChime(state.bubbleCount);
+        } else if (tk.kind === 'gaze') {
+          const rec = state.gazeRecords[tk.gazeIndex];
+          const firstUnlock = !rec.unlocked;
+          rec.unlocked = true;
+          rec.count++;
+          rec.bounce = 1;
+          if (firstUnlock || tk.gazeIndex === 0 || tk.gazeIndex >= 5) {
+            audio.playCollectChime(tk.gazeIndex);
+          }
+        }
+        state.flyingTokens.splice(i, 1);
+      } else {
+        const u = tk.t;
+        const ease = 1 - Math.pow(1 - u, 3);
+        const arcLift = Math.sin(u * Math.PI) * 85;
+        tk.x = lerp(tk.startX, tk.targetX, ease);
+        tk.y = lerp(tk.startY, tk.targetY, ease) - arcLift;
+      }
+    }
+  }
+
+  // ==================== RENDERING ====================
+
+  function drawWallsAndWindows() {
+    // Full-bleed background walls (extends beyond 1280x880 on ultrawide/4:3)
+    ctx.fillStyle = '#efe7d8';
+    ctx.fillRect(-600, -400, STAGE_W + 1200, 880);
+
+    // Subtle vertical wallpaper stripes
+    ctx.fillStyle = 'rgba(218, 203, 180, 0.32)';
+    for (let x = -320; x < STAGE_W + 320; x += 48) {
+      ctx.fillRect(x, -200, 18, 690);
+    }
+
+    // Lower warm wood wainscoting
+    const wainscotGrad = ctx.createLinearGradient(0, 445, 0, 680);
+    wainscotGrad.addColorStop(0, '#75503b');
+    wainscotGrad.addColorStop(1, '#583a2a');
+    ctx.fillStyle = wainscotGrad;
+    ctx.fillRect(-600, 445, STAGE_W + 1200, 260);
+
+    ctx.fillStyle = '#8d634a';
+    ctx.fillRect(-600, 440, STAGE_W + 1200, 12);
+
+    // Wainscot recessed panels
+    ctx.strokeStyle = 'rgba(56, 34, 22, 0.45)';
+    ctx.lineWidth = 3;
+    for (let x = -200; x < STAGE_W + 200; x += 140) {
+      roundRectPath(x + 14, 468, 112, 175, 6);
+      ctx.stroke();
+    }
+
+    // Two large arched cafe windows
+    const windows = [
+      { cx: 380, top: 82, bottom: 422, halfW: 132 },
+      { cx: 900, top: 82, bottom: 422, halfW: 132 }
+    ];
+
+    windows.forEach((win) => {
+      ctx.save();
+      // Clip arched opening
+      ctx.beginPath();
+      ctx.moveTo(win.cx - win.halfW, win.bottom);
+      ctx.lineTo(win.cx - win.halfW, win.top + win.halfW);
+      safeArc(win.cx, win.top + win.halfW, win.halfW, Math.PI, 0, false);
+      ctx.lineTo(win.cx + win.halfW, win.bottom);
+      ctx.closePath();
+      ctx.clip();
+
+      // Afternoon sky outside
+      const skyGrad = ctx.createLinearGradient(0, win.top, 0, win.bottom);
+      skyGrad.addColorStop(0, '#a8d5ec');
+      skyGrad.addColorStop(0.62, '#dfeff5');
+      skyGrad.addColorStop(1, '#f7e5c8');
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(win.cx - win.halfW, win.top, win.halfW * 2, win.bottom - win.top);
+
+      // Drifting clouds
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      for (const c of state.clouds) {
+        ctx.beginPath();
+        safeArc(c.x, c.y, 20 * c.scale);
+        safeArc(c.x + 18 * c.scale, c.y - 6 * c.scale, 24 * c.scale);
+        safeArc(c.x + 38 * c.scale, c.y, 18 * c.scale);
+        ctx.fill();
+      }
+
+      // Cozy pastel European-style street buildings across street
+      ctx.fillStyle = '#e7ccb2';
+      ctx.fillRect(win.cx - 140, 210, 120, 160);
+      ctx.fillStyle = '#d9b39a';
+      ctx.fillRect(win.cx - 20, 192, 160, 178);
+      ctx.fillStyle = '#c2785c';
+      ctx.fillRect(win.cx - 140, 202, 120, 12);
+      ctx.fillStyle = '#7e9680';
+      ctx.fillRect(win.cx - 20, 184, 160, 12);
+
+      // Swaying autumn street trees
+      const treeSway = Math.sin(state.time * 1.3 + win.cx) * 5;
+      [win.cx - 85, win.cx + 78].forEach((tx, idx) => {
+        ctx.fillStyle = '#7a5642';
+        ctx.fillRect(tx - 5, 250, 10, 120);
+        ctx.fillStyle = idx === 0 ? '#e59f4f' : '#d97d48';
+        ctx.beginPath();
+        safeArc(tx + treeSway, 238, 38);
+        safeArc(tx - 20 + treeSway, 252, 28);
+        safeArc(tx + 22 + treeSway, 250, 30);
+        ctx.fill();
+      });
+
+      // Sidewalk outside
+      ctx.fillStyle = '#d7cbb8';
+      ctx.fillRect(win.cx - 150, 358, 300, 75);
+      ctx.strokeStyle = '#bfae98';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(win.cx - 150, 360);
+      ctx.lineTo(win.cx + 150, 360);
+      ctx.stroke();
+
+      // Falling leaves
+      for (const lf of state.leaves) {
+        if (Math.abs(lf.x - win.cx) < win.halfW + 15) {
+          ctx.save();
+          ctx.translate(lf.x, lf.y);
+          ctx.rotate(Math.sin(state.time * 3 + lf.phase) * 0.8);
+          ctx.fillStyle = lf.color;
+          ctx.beginPath();
+          safeEllipse(0, 0, lf.size, lf.size * 0.55);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // Passersby walking past window (and peeking in if you bubble long!)
+      for (const p of state.passersby) {
+        if (Math.abs(p.x - win.cx) < win.halfW + 35) {
+          drawPasserby(p);
+        }
+      }
+
+      // Soft glass sheen
+      const glassGrad = ctx.createLinearGradient(win.cx - win.halfW, win.top, win.cx + win.halfW, win.bottom);
+      glassGrad.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
+      glassGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.03)');
+      glassGrad.addColorStop(1, 'rgba(255, 245, 220, 0.14)');
+      ctx.fillStyle = glassGrad;
+      ctx.fillRect(win.cx - win.halfW, win.top, win.halfW * 2, win.bottom - win.top);
+
+      ctx.restore();
+
+      // Wooden window mullions & arched frame
+      ctx.strokeStyle = '#6c4936';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(win.cx, win.top + 4);
+      ctx.lineTo(win.cx, win.bottom);
+      ctx.moveTo(win.cx - win.halfW, 252);
+      ctx.lineTo(win.cx + win.halfW, 252);
+      ctx.stroke();
+
+      ctx.lineWidth = 14;
+      ctx.strokeStyle = '#5d3d2c';
+      ctx.beginPath();
+      ctx.moveTo(win.cx - win.halfW, win.bottom);
+      ctx.lineTo(win.cx - win.halfW, win.top + win.halfW);
+      safeArc(win.cx, win.top + win.halfW, win.halfW, Math.PI, 0, false);
+      ctx.lineTo(win.cx + win.halfW, win.bottom);
+      ctx.closePath();
+      ctx.stroke();
+
+      // Window sill
+      roundRectPath(win.cx - win.halfW - 14, win.bottom - 4, (win.halfW + 14) * 2, 16, 5);
+      ctx.fillStyle = '#78523d';
+      ctx.fill();
+    });
+  }
+
+  function drawPasserby(p) {
+    const bob = (1 - p.peeking) * Math.abs(Math.sin(p.walkPhase)) * 5;
+    const peekLift = p.peeking * 12;
+    const x = p.x;
+    const y = p.y - bob + peekLift;
+
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (p.type === 'penguin') {
+      // Cute penguin in knit scarf
+      ctx.fillStyle = '#3b4654';
+      ctx.beginPath();
+      safeEllipse(0, 12, 22, 28);
+      ctx.fill();
+      ctx.fillStyle = '#f8f6f0';
+      ctx.beginPath();
+      safeEllipse(p.peeking > 0.5 ? 0 : p.dir * 4, 15, 14, 21);
+      ctx.fill();
+      // Head
+      ctx.fillStyle = '#3b4654';
+      ctx.beginPath();
+      safeArc(0, -16, 18);
+      ctx.fill();
+      // Red scarf
+      ctx.fillStyle = '#d95b5b';
+      roundRectPath(-18, -4, 36, 9, 4);
+      ctx.fill();
+      roundRectPath(4, 2, 8, 16, 3);
+      ctx.fill();
+      // Beak & Eyes
+      ctx.fillStyle = '#f2a93b';
+      ctx.beginPath();
+      if (p.peeking > 0.4) {
+        safeEllipse(0, -13, 6, 4);
+      } else {
+        ctx.moveTo(p.dir * 14, -18);
+        ctx.lineTo(p.dir * 24, -14);
+        ctx.lineTo(p.dir * 14, -11);
+      }
+      ctx.fill();
+
+      if (p.peeking > 0.4) {
+        drawDeadpanEyes(0, -19, 7, 5.2, CUP.x - x, CUP.topY - y);
+        // Little flippers pressed against glass!
+        ctx.fillStyle = '#3b4654';
+        ctx.beginPath();
+        safeEllipse(-20, -2, 6, 10, -0.3);
+        safeEllipse(20, -2, 6, 10, 0.3);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#1f242b';
+        ctx.beginPath();
+        safeArc(p.dir * 7, -19, 2.4);
+        ctx.fill();
+      }
+    } else {
+      // Cozy animal stroller (deer / fox / poodle silhouette with coat & scarf)
+      const fur = p.type === 'fox' ? '#df8344' : (p.type === 'deer' ? '#b9895a' : '#f0e6d8');
+      const coat = p.type === 'fox' ? '#5a7d6c' : (p.type === 'deer' ? '#6d7fa3' : '#c97b84');
+      ctx.fillStyle = coat;
+      roundRectPath(-17, -4, 34, 42, 12);
+      ctx.fill();
+      ctx.fillStyle = fur;
+      ctx.beginPath();
+      safeArc(0, -18, 17);
+      ctx.fill();
+      // Ears
+      ctx.beginPath();
+      safeEllipse(-11, -33, 5, 10, -0.2);
+      safeEllipse(11, -33, 5, 10, 0.2);
+      ctx.fill();
+
+      if (p.peeking > 0.4) {
+        drawDeadpanEyes(0, -20, 6.5, 5, CUP.x - x, CUP.topY - y);
+        ctx.fillStyle = '#3a2a22';
+        ctx.beginPath();
+        safeArc(0, -13, 2.5);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#2d221c';
+        ctx.beginPath();
+        safeArc(p.dir * 7, -20, 2.3);
+        safeArc(p.dir * 15, -15, 2.5);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawBackDecorAndClock() {
+    // Cafe shelves & syphon/jars behind barista counter
+    ctx.fillStyle = '#684533';
+    roundRectPath(532, 224, 216, 12, 4);
+    ctx.fill();
+    roundRectPath(532, 286, 216, 12, 4);
+    ctx.fill();
+
+    // Cute ceramic jars & coffee pot on shelves (no text)
+    const jars = [
+      { x: 556, y: 194, w: 24, h: 30, c: '#d88c73' },
+      { x: 590, y: 198, w: 22, h: 26, c: '#88a894' },
+      { x: 695, y: 192, w: 26, h: 32, c: '#e3b869' },
+      { x: 562, y: 256, w: 28, h: 30, c: '#f2eadc' },
+      { x: 704, y: 254, w: 24, h: 32, c: '#9bb3c7' }
+    ];
+    jars.forEach((j) => {
+      ctx.fillStyle = j.c;
+      roundRectPath(j.x, j.y, j.w, j.h, 6);
+      ctx.fill();
+      ctx.fillStyle = '#5c3c2b';
+      roundRectPath(j.x + 3, j.y - 4, j.w - 6, 5, 2);
+      ctx.fill();
+    });
+
+    // Picture-only chalkboard signs on pillars
+    [156, 1124].forEach((bx, idx) => {
+      roundRectPath(bx - 30, 175, 60, 82, 7);
+      ctx.fillStyle = '#6e4a37';
+      ctx.fill();
+      roundRectPath(bx - 24, 181, 48, 70, 4);
+      ctx.fillStyle = '#33453d';
+      ctx.fill();
+      // Tiny chalk icon (cup on left, cake slice on right)
+      ctx.strokeStyle = 'rgba(255, 248, 232, 0.8)';
+      ctx.lineWidth = 2.2;
+      if (idx === 0) {
+        roundRectPath(bx - 11, 208, 20, 16, 4);
+        ctx.stroke();
+        ctx.beginPath();
+        safeArc(bx + 10, 216, 5, -Math.PI * 0.5, Math.PI * 0.5);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(bx - 12, 226);
+        ctx.lineTo(bx + 12, 226);
+        ctx.lineTo(bx + 12, 208);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fillStyle = '#f08a8a';
+        ctx.beginPath();
+        safeArc(bx + 6, 203, 3.5);
+        ctx.fill();
+      }
+    });
+
+    // Potted cafe plants
+    [155, 1125].forEach((px, i) => {
+      const sway = Math.sin(state.time * 1.1 + i * 2) * 3;
+      ctx.fillStyle = '#b96d4b';
+      ctx.beginPath();
+      ctx.moveTo(px - 22, 405);
+      ctx.lineTo(px + 22, 405);
+      ctx.lineTo(px + 16, 445);
+      ctx.lineTo(px - 16, 445);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#567d59';
+      [[-18, -28, -0.45], [0, -42, 0], [18, -26, 0.45], [-10, -14, -0.8], [12, -14, 0.8]].forEach(([ox, oy, rot]) => {
+        ctx.save();
+        ctx.translate(px + ox + sway * 0.5, 405 + oy);
+        ctx.rotate(rot + sway * 0.015);
+        ctx.beginPath();
+        safeEllipse(0, 0, 10, 22);
+        ctx.fill();
+        ctx.restore();
+      });
+    });
+
+    // Secret Clock Bird peeking out from behind top of antique wall clock!
+    const cx = 640;
+    const cy = 138;
+    if (state.clockBirdPeek > 0.02) {
+      const by = cy - 42 - state.clockBirdPeek * 22;
+      ctx.save();
+      ctx.fillStyle = '#6da6c9';
+      ctx.beginPath();
+      safeArc(cx, by, 14);
+      ctx.fill();
+      ctx.fillStyle = '#f2b144';
+      ctx.beginPath();
+      safeEllipse(cx, by + 4, 4, 3);
+      ctx.fill();
+      drawDeadpanEyes(cx, by - 3, 5.2, 4.2, CUP.x - cx, CUP.topY - by);
+      ctx.restore();
+    }
+
+    // Antique Wall Clock (no numbers, moving hour/minute/second hands!)
+    ctx.fillStyle = '#5c3c2b';
+    ctx.beginPath();
+    safeArc(cx, cy, 44);
+    ctx.fill();
+    ctx.fillStyle = '#fbf6eb';
+    ctx.beginPath();
+    safeArc(cx, cy, 37);
+    ctx.fill();
+
+    // 12 clean golden tick marks
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      const inner = i % 3 === 0 ? 27 : 30;
+      ctx.strokeStyle = '#7a5943';
+      ctx.lineWidth = i % 3 === 0 ? 2.6 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
+      ctx.lineTo(cx + Math.cos(ang) * 34, cy + Math.sin(ang) * 34);
+      ctx.stroke();
+    }
+
+    const sec = state.clockSeconds % 60;
+    const min = (state.clockSeconds / 60) % 60;
+    const hr = (state.clockSeconds / 3600) % 12;
+
+    const hrAng = (hr / 12) * Math.PI * 2 - Math.PI * 0.5;
+    const minAng = (min / 60) * Math.PI * 2 - Math.PI * 0.5;
+    const secAng = (sec / 60) * Math.PI * 2 - Math.PI * 0.5;
+
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#3b281e';
+    ctx.lineWidth = 3.4;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(hrAng) * 18, cy + Math.sin(hrAng) * 18);
+    ctx.stroke();
+
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(minAng) * 26, cy + Math.sin(minAng) * 26);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#c85a48';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(secAng) * 29, cy + Math.sin(secAng) * 29);
+    ctx.stroke();
+
+    ctx.fillStyle = '#3b281e';
+    ctx.beginPath();
+    safeArc(cx, cy, 3);
+    ctx.fill();
+  }
+
+  function drawSunbeamsAndDust() {
+    ctx.save();
+    const beamAlpha = 0.08 + Math.sin(state.time * 0.6) * 0.015;
+    const grad = ctx.createLinearGradient(320, 90, 620, 620);
+    grad.addColorStop(0, `rgba(255, 244, 204, ${beamAlpha})`);
+    grad.addColorStop(1, 'rgba(255, 244, 204, 0)');
+    ctx.fillStyle = grad;
+
+    [380, 900].forEach((wx) => {
+      ctx.beginPath();
+      ctx.moveTo(wx - 110, 120);
+      ctx.lineTo(wx + 110, 120);
+      ctx.lineTo(wx + 240, 650);
+      ctx.lineTo(wx - 10, 650);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    // Floating dust motes in light
+    ctx.fillStyle = 'rgba(255, 248, 220, 0.55)';
+    for (const dm of state.dustMotes) {
+      ctx.beginPath();
+      safeArc(dm.x, dm.y, dm.r);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Shared deadpan round staring eyes helper (no anger, pure wide-eyed silent focus!)
+  function drawDeadpanEyes(cx, cy, spacing, eyeR, lookDx, lookDy) {
+    const dist = Math.max(1, Math.hypot(lookDx, lookDy));
+    const pupOffset = Math.min(eyeR * 0.36, 3.2);
+    const px = (lookDx / dist) * pupOffset;
+    const py = (lookDy / dist) * pupOffset;
+
+    [-spacing, spacing].forEach((ox) => {
+      // Crisp white sclera
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      safeArc(cx + ox, cy, eyeR);
+      ctx.fill();
+      ctx.strokeStyle = '#36251c';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Focused round dark pupil locked straight onto player's straw
+      ctx.fillStyle = '#1e1612';
+      ctx.beginPath();
+      safeArc(cx + ox + px, cy + py, eyeR * 0.52);
+      ctx.fill();
+
+      // Tiny silent specular glint
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      safeArc(cx + ox + px - eyeR * 0.18, cy + py - eyeR * 0.18, eyeR * 0.16);
+      ctx.fill();
+    });
+  }
+
+  function drawPeacefulEyes(cx, cy, spacing, radius, blinkOpen = true) {
+    ctx.strokeStyle = '#36251c';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    [-spacing, spacing].forEach((ox) => {
+      if (!blinkOpen) {
+        ctx.beginPath();
+        safeArc(cx + ox, cy + 1, radius, Math.PI * 0.12, Math.PI * 0.88);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#2d2019';
+        ctx.beginPath();
+        safeArc(cx + ox, cy, radius * 0.62);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        safeArc(cx + ox - 1.2, cy - 1.4, radius * 0.22);
+        ctx.fill();
+      }
+    });
+  }
+
+  function drawCafeCharacters() {
+    const straw = getStrawGeometry();
+    const stare = state.stareBlend;
+    const hold = state.isBubbling ? state.currentBoutDuration : 0;
+    const livePhase = state.isBubbling ? 0 : state.time;
+
+    // 1. BARISTA BEAR behind center counter (x=640, y=320)
+    {
+      const bx = 640;
+      const breath = (1 - stare) * Math.sin(livePhase * 2.1) * 2.5;
+      const leanForward = stare * Math.min(8, 3 + hold * 1.8);
+      const by = 324 + breath + leanForward;
+
+      // Bear ears
+      ctx.fillStyle = '#8b5e3c';
+      [-28, 28].forEach((ex) => {
+        ctx.beginPath();
+        safeArc(bx + ex, by - 54, 13);
+        ctx.fill();
+        ctx.fillStyle = '#cfa37e';
+        ctx.beginPath();
+        safeArc(bx + ex, by - 54, 7);
+        ctx.fill();
+        ctx.fillStyle = '#8b5e3c';
+      });
+
+      // Body & dark green cafe apron
+      ctx.fillStyle = '#f5efe6';
+      roundRectPath(bx - 42, by - 14, 84, 90, 26);
+      ctx.fill();
+      ctx.fillStyle = '#3d634d';
+      roundRectPath(bx - 34, by - 4, 68, 80, 14);
+      ctx.fill();
+      // Cute red bowtie
+      ctx.fillStyle = '#c9564c';
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 10);
+      ctx.lineTo(bx - 12, by - 16);
+      ctx.lineTo(bx - 12, by - 4);
+      ctx.closePath();
+      ctx.moveTo(bx, by - 10);
+      ctx.lineTo(bx + 12, by - 16);
+      ctx.lineTo(bx + 12, by - 4);
+      ctx.closePath();
+      ctx.fill();
+
+      // Head
+      ctx.fillStyle = '#8b5e3c';
+      ctx.beginPath();
+      safeEllipse(bx, by - 34, 35, 31);
+      ctx.fill();
+      // Cream muzzle
+      ctx.fillStyle = '#e8cfb2';
+      ctx.beginPath();
+      safeEllipse(bx, by - 25, 15, 11);
+      ctx.fill();
+      ctx.fillStyle = '#3b261b';
+      ctx.beginPath();
+      safeEllipse(bx, by - 29, 5.5, 4);
+      ctx.fill();
+
+      // Tiny straight mouth when staring, gentle smile when peaceful
+      ctx.strokeStyle = '#3b261b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (stare > 0.45) {
+        ctx.moveTo(bx - 5, by - 20);
+        ctx.lineTo(bx + 5, by - 20);
+      } else {
+        safeArc(bx, by - 23, 5, 0.2, Math.PI - 0.2);
+      }
+      ctx.stroke();
+
+      // Eyes
+      if (stare > 0.35) {
+        drawDeadpanEyes(bx, by - 39, 13, 6.8 + Math.min(1.4, hold * 0.35), straw.tipX - bx, straw.tipY - (by - 39));
+      } else {
+        drawPeacefulEyes(bx, by - 39, 13, 5, false);
+      }
+
+      // Hands wiping white cup (freezes mid-wipe when staring!)
+      const wipeX = (1 - stare) * Math.sin(livePhase * 4.2) * 7;
+      const wipeY = (1 - stare) * Math.cos(livePhase * 4.2) * 3;
+      ctx.fillStyle = '#f8f5ef';
+      roundRectPath(bx - 18, by + 22, 30, 24, 6);
+      ctx.fill();
+      // Cloth & paws
+      ctx.fillStyle = '#f4c97e';
+      ctx.beginPath();
+      safeEllipse(bx + 4 + wipeX, by + 22 + wipeY, 13, 9, 0.2);
+      ctx.fill();
+      ctx.fillStyle = '#8b5e3c';
+      ctx.beginPath();
+      safeArc(bx - 18, by + 32, 9);
+      safeArc(bx + 12 + wipeX, by + 24 + wipeY, 9);
+      ctx.fill();
+    }
+
+    // Wooden Cafe Bar Counter in front of Barista Bear
+    const counterGrad = ctx.createLinearGradient(0, 398, 0, 500);
+    counterGrad.addColorStop(0, '#7c533c');
+    counterGrad.addColorStop(1, '#583928');
+    roundRectPath(495, 400, 290, 102, 8);
+    ctx.fillStyle = counterGrad;
+    ctx.fill();
+    roundRectPath(484, 394, 312, 16, 6);
+    ctx.fillStyle = '#9a6b4f';
+    ctx.fill();
+
+    // Copper drip kettle on counter (steaming)
+    ctx.fillStyle = '#c87d4b';
+    ctx.beginPath();
+    ctx.moveTo(682, 394);
+    ctx.lineTo(712, 394);
+    ctx.lineTo(706, 368);
+    ctx.lineTo(688, 368);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#c87d4b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(708, 386);
+    ctx.quadraticCurveTo(724, 376, 720, 366);
+    ctx.stroke();
+
+    // 2. WHITE RABBIT at Left Window Table (x=250, y=445)
+    {
+      const rx = 248;
+      const ry = 438 + (1 - stare) * Math.sin(livePhase * 2.4 + 1) * 2;
+      // Chair back
+      ctx.fillStyle = '#6b4734';
+      roundRectPath(rx - 36, ry - 18, 56, 86, 12);
+      ctx.fill();
+
+      // Long rabbit ears (perk bolt-upright when staring!)
+      const earSway = (1 - stare) * Math.sin(livePhase * 1.9) * 0.14;
+      const earSpread = lerp(0.22, 0.04, stare);
+      [-12, 12].forEach((ex, idx) => {
+        ctx.save();
+        ctx.translate(rx + ex, ry - 52);
+        ctx.rotate((idx === 0 ? -earSpread : earSpread) + earSway);
+        ctx.fillStyle = '#fbf9f5';
+        ctx.beginPath();
+        safeEllipse(0, -24, 8.5, 27);
+        ctx.fill();
+        ctx.fillStyle = '#f4c0c8';
+        ctx.beginPath();
+        safeEllipse(0, -23, 4.5, 19);
+        ctx.fill();
+        ctx.restore();
+      });
+
+      // Body (pastel yellow cardigan)
+      ctx.fillStyle = '#f3d78a';
+      roundRectPath(rx - 26, ry - 6, 54, 68, 20);
+      ctx.fill();
+
+      // Head
+      ctx.fillStyle = '#fbf9f5';
+      ctx.beginPath();
+      safeEllipse(rx + 2, ry - 32, 28, 25);
+      ctx.fill();
+
+      // Nose & cheeks
+      ctx.fillStyle = '#f5b8c2';
+      ctx.beginPath();
+      safeArc(rx - 14, ry - 26, 5);
+      safeArc(rx + 20, ry - 26, 5);
+      ctx.fill();
+      ctx.fillStyle = '#e58898';
+      ctx.beginPath();
+      safeArc(rx + 5, ry - 27, 3.2);
+      ctx.fill();
+
+      if (stare > 0.35) {
+        drawDeadpanEyes(rx + 4, ry - 35, 11, 6.4 + Math.min(1.3, hold * 0.3), straw.tipX - rx, straw.tipY - (ry - 35));
+      } else {
+        const blink = Math.sin(livePhase * 0.9 + 2.1) > -0.94;
+        drawPeacefulEyes(rx + 7, ry - 33, 10, 4.8, blink);
+      }
+
+      // Open picture book held in paws (lowers slightly as hold increases so rabbit peeks over it!)
+      const bookDrop = stare * Math.min(20, 9 + hold * 3.5);
+      const bookFlip = (1 - stare) * Math.sin(livePhase * 1.5) * 3;
+      const by = ry - 8 + bookDrop;
+      ctx.fillStyle = '#739882';
+      roundRectPath(rx - 10, by, 48, 34, 4);
+      ctx.fill();
+      ctx.fillStyle = '#fffdf7';
+      roundRectPath(rx - 6, by + 3, 40, 27 + bookFlip * 0.2, 3);
+      ctx.fill();
+      // Tiny carrot illustration on book cover
+      ctx.fillStyle = '#eb884b';
+      ctx.beginPath();
+      safeEllipse(rx + 14, by + 17, 7, 4, 0.4);
+      ctx.fill();
+      // Paws on book edge
+      ctx.fillStyle = '#fbf9f5';
+      ctx.beginPath();
+      safeArc(rx - 8, by + 16, 6.5);
+      safeArc(rx + 36, by + 16, 6.5);
+      ctx.fill();
+
+      // Rabbit's side cafe table & steaming teacup
+      roundRectPath(276, 474, 88, 12, 5);
+      ctx.fillStyle = '#825840';
+      ctx.fill();
+      ctx.fillRect(314, 486, 12, 62);
+      ctx.fillStyle = '#fff9f0';
+      roundRectPath(302, 456, 22, 18, 5);
+      ctx.fill();
+    }
+
+    // 3. CALICO CAT at Left-Center Booth (x=445, y=402)
+    {
+      const cx = 442;
+      const cy = 406 + (1 - stare) * Math.sin(livePhase * 2.3 + 2.2) * 2;
+
+      // Animated cat tail (waves peacefully, snaps rigid straight up when staring!)
+      const tailWave = (1 - stare) * Math.sin(livePhase * 3.1) * 18;
+      ctx.strokeStyle = '#e7a963';
+      ctx.lineWidth = 9;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 24, cy + 36);
+      ctx.quadraticCurveTo(cx - 50 + tailWave * 0.5, cy + 10, cx - 44 + tailWave, cy - 22 - stare * 12);
+      ctx.stroke();
+
+      // Body
+      ctx.fillStyle = '#9b6b7d';
+      roundRectPath(cx - 26, cy - 6, 52, 62, 18);
+      ctx.fill();
+
+      // Cat Head & Triangle Ears
+      ctx.fillStyle = '#fbf3e4';
+      ctx.beginPath();
+      ctx.moveTo(cx - 24, cy - 38);
+      ctx.lineTo(cx - 18, cy - 62);
+      ctx.lineTo(cx - 4, cy - 48);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#df954e';
+      ctx.beginPath();
+      ctx.moveTo(cx + 24, cy - 38);
+      ctx.lineTo(cx + 18, cy - 62);
+      ctx.lineTo(cx + 4, cy - 48);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#fbf3e4';
+      ctx.beginPath();
+      safeEllipse(cx, cy - 30, 27, 24);
+      ctx.fill();
+      // Calico patch
+      ctx.fillStyle = '#df954e';
+      ctx.beginPath();
+      safeArc(cx + 14, cy - 41, 12, -0.4, Math.PI * 0.9);
+      ctx.fill();
+
+      // Whiskers & tiny pink nose
+      ctx.fillStyle = '#e38d96';
+      ctx.beginPath();
+      safeArc(cx, cy - 25, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#786257';
+      ctx.lineWidth = 1.3;
+      [-1, 1].forEach((s) => {
+        ctx.beginPath();
+        ctx.moveTo(cx + s * 16, cy - 27);
+        ctx.lineTo(cx + s * 30, cy - 29);
+        ctx.moveTo(cx + s * 16, cy - 23);
+        ctx.lineTo(cx + s * 30, cy - 22);
+        ctx.stroke();
+      });
+
+      if (stare > 0.35) {
+        drawDeadpanEyes(cx, cy - 33, 10.5, 6.4 + Math.min(1.3, hold * 0.3), straw.tipX - cx, straw.tipY - (cy - 33));
+        // Tiny deadpan dot mouth
+        ctx.fillStyle = '#3b261b';
+        ctx.beginPath();
+        safeArc(cx, cy - 19, 2);
+        ctx.fill();
+      } else {
+        const blink = Math.sin(livePhase * 1.1 + 0.5) > -0.93;
+        drawPeacefulEyes(cx, cy - 33, 10.5, 4.8, blink);
+        ctx.strokeStyle = '#3b261b';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        safeArc(cx - 3, cy - 21, 3, 0, Math.PI);
+        safeArc(cx + 3, cy - 21, 3, 0, Math.PI);
+        ctx.stroke();
+      }
+
+      // Paw holding fork with cake bite hovering mid-air (completely frozen when staring!)
+      const forkBob = (1 - stare) * Math.sin(livePhase * 3.0) * 6;
+      const fy = cy - 10 + forkBob;
+      ctx.strokeStyle = '#b9c2cc';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(cx + 22, cy + 8);
+      ctx.lineTo(cx + 14, fy);
+      ctx.stroke();
+      // Fluffy cake piece on fork tip
+      ctx.fillStyle = '#fff5e4';
+      roundRectPath(cx + 7, fy - 9, 13, 10, 3);
+      ctx.fill();
+      ctx.fillStyle = '#e55c6c';
+      ctx.beginPath();
+      safeArc(cx + 13, fy - 10, 3.5);
+      ctx.fill();
+      // Cat paw
+      ctx.fillStyle = '#fbf3e4';
+      ctx.beginPath();
+      safeArc(cx + 22, cy + 8, 6.5);
+      ctx.fill();
+
+      // Cat's table, remaining cake plate & mug
+      roundRectPath(425, 444, 86, 11, 5);
+      ctx.fillStyle = '#825840';
+      ctx.fill();
+      ctx.fillRect(462, 455, 11, 55);
+      ctx.fillStyle = '#f6efe6';
+      roundRectPath(482, 427, 19, 17, 4);
+      ctx.fill();
+    }
+
+    // 4. GOLDEN HAMSTER on High Stool (x=835, y=396)
+    {
+      const hx = 835;
+      const hy = 398 + (1 - stare) * Math.abs(Math.sin(livePhase * 4.5)) * 2.2;
+
+      // High cafe barstool
+      ctx.strokeStyle = '#5c3c2b';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(hx - 16, 442);
+      ctx.lineTo(hx - 24, 512);
+      ctx.moveTo(hx + 16, 442);
+      ctx.lineTo(hx + 24, 512);
+      ctx.moveTo(hx - 20, 482);
+      ctx.lineTo(hx + 20, 482);
+      ctx.stroke();
+      ctx.fillStyle = '#8f5e43';
+      roundRectPath(hx - 26, 434, 52, 12, 6);
+      ctx.fill();
+
+      // Round hamster ears
+      ctx.fillStyle = '#e7a95c';
+      [-17, 17].forEach((ex) => {
+        ctx.beginPath();
+        safeArc(hx + ex, hy - 42, 8.5);
+        ctx.fill();
+      });
+
+      // Plump golden-cream body
+      ctx.fillStyle = '#f0ba73';
+      ctx.beginPath();
+      safeEllipse(hx, hy - 6, 28, 36);
+      ctx.fill();
+      ctx.fillStyle = '#fff9ef';
+      ctx.beginPath();
+      safeEllipse(hx, hy + 2, 19, 26);
+      ctx.fill();
+
+      // Chubby cheeks (munching in idle, frozen super-puffed when staring!)
+      const chew = stare > 0.4 ? 1 : (0.45 + 0.55 * Math.abs(Math.sin(livePhase * 7.5)));
+      const cheekR = 9.5 + chew * 3.8;
+      ctx.fillStyle = '#f5c787';
+      [-18, 18].forEach((cxOff) => {
+        ctx.beginPath();
+        safeArc(hx + cxOff, hy - 18, cheekR);
+        ctx.fill();
+      });
+      ctx.fillStyle = 'rgba(240, 145, 145, 0.45)';
+      [-19, 19].forEach((cxOff) => {
+        ctx.beginPath();
+        safeArc(hx + cxOff, hy - 17, 5);
+        ctx.fill();
+      });
+
+      if (stare > 0.35) {
+        drawDeadpanEyes(hx, hy - 28, 9.5, 5.8 + Math.min(1.2, hold * 0.28), straw.tipX - hx, straw.tipY - (hy - 28));
+      } else {
+        drawPeacefulEyes(hx, hy - 28, 9.5, 4.4, true);
+      }
+      // Tiny pink nose
+      ctx.fillStyle = '#e0848e';
+      ctx.beginPath();
+      safeArc(hx, hy - 22, 2.5);
+      ctx.fill();
+
+      // Round butter cookie held in both tiny paws
+      const cookieBob = (1 - stare) * Math.sin(livePhase * 7.5) * 2.5;
+      ctx.fillStyle = '#d9964e';
+      ctx.beginPath();
+      safeArc(hx, hy - 7 + cookieBob, 11);
+      ctx.fill();
+      // Bite mark on cookie
+      ctx.fillStyle = '#fff9ef';
+      ctx.beginPath();
+      safeArc(hx, hy - 16 + cookieBob, 4.5);
+      ctx.fill();
+      // Tiny paws
+      ctx.fillStyle = '#f7dec1';
+      ctx.beginPath();
+      safeArc(hx - 11, hy - 6 + cookieBob, 5);
+      safeArc(hx + 11, hy - 6 + cookieBob, 5);
+      ctx.fill();
+
+      // Dangling little feet (stop swinging immediately when staring!)
+      const footSwing = (1 - stare) * Math.sin(livePhase * 4.2) * 5;
+      ctx.fillStyle = '#f7dec1';
+      ctx.beginPath();
+      safeEllipse(hx - 11 + footSwing, hy + 30, 6, 4.5);
+      safeEllipse(hx + 11 - footSwing, hy + 30, 6, 4.5);
+      ctx.fill();
+
+      // Dropped cookie crumb during long stare
+      if (state.fallingCrumb) {
+        ctx.fillStyle = '#cf8940';
+        ctx.beginPath();
+        safeArc(state.fallingCrumb.x, state.fallingCrumb.y, 2.6);
+        ctx.fill();
+      }
+    }
+
+    // 5. GLASSES SHIBA INU at Right Window Table (x=1025, y=440)
+    {
+      const sx = 1028;
+      const sy = 438 + (1 - stare) * Math.sin(livePhase * 2.0 + 3.5) * 2;
+
+      // Chair & curly Shiba tail (stops wagging when staring!)
+      ctx.fillStyle = '#6b4734';
+      roundRectPath(sx - 20, sy - 18, 56, 86, 12);
+      ctx.fill();
+      const wag = (1 - stare) * Math.sin(livePhase * 5.2) * 8;
+      ctx.strokeStyle = '#d98f46';
+      ctx.lineWidth = 11;
+      ctx.beginPath();
+      safeArc(sx + 32 + wag * 0.4, sy + 24, 13, -Math.PI * 0.8, Math.PI * 0.5);
+      ctx.stroke();
+
+      // Body (cozy blue vest)
+      ctx.fillStyle = '#5c7893';
+      roundRectPath(sx - 26, sy - 6, 52, 68, 20);
+      ctx.fill();
+
+      // Shiba Head & Perky Pointed Ears
+      ctx.fillStyle = '#d98f46';
+      ctx.beginPath();
+      ctx.moveTo(sx - 25, sy - 42);
+      ctx.lineTo(sx - 22, sy - 68);
+      ctx.lineTo(sx - 5, sy - 52);
+      ctx.closePath();
+      ctx.moveTo(sx + 25, sy - 42);
+      ctx.lineTo(sx + 22, sy - 68);
+      ctx.lineTo(sx + 5, sy - 52);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      safeEllipse(sx - 2, sy - 33, 29, 25);
+      ctx.fill();
+
+      // Shiba white urajiro cheeks & eyebrows
+      ctx.fillStyle = '#fbf5ea';
+      ctx.beginPath();
+      safeEllipse(sx - 12, sy - 24, 13, 12);
+      safeEllipse(sx + 7, sy - 24, 13, 12);
+      safeArc(sx - 12, sy - 43, 3.5);
+      safeArc(sx + 6, sy - 43, 3.5);
+      ctx.fill();
+
+      ctx.fillStyle = '#2d2019';
+      ctx.beginPath();
+      safeEllipse(sx - 4, sy - 27, 4.5, 3.5);
+      ctx.fill();
+
+      if (stare > 0.35) {
+        drawDeadpanEyes(sx - 3, sy - 35, 11, 6.3 + Math.min(1.3, hold * 0.3), straw.tipX - sx, straw.tipY - (sy - 35));
+      } else {
+        const blink = Math.sin(livePhase * 0.8 + 4.1) > -0.94;
+        drawPeacefulEyes(sx - 5, sy - 34, 10.5, 4.8, blink);
+      }
+
+      // Gold-rimmed round spectacles (slip slightly down nose during prolonged stare!)
+      const glassesSlip = stare * Math.min(7.5, Math.max(0, (hold - 1.1) * 3.2));
+      const gy = sy - 34 + glassesSlip;
+      ctx.strokeStyle = '#c89b3c';
+      ctx.lineWidth = 2.1;
+      [-14, 8].forEach((gx) => {
+        ctx.beginPath();
+        safeArc(sx + gx, gy, 8.5);
+        ctx.stroke();
+      });
+      ctx.beginPath();
+      ctx.moveTo(sx - 5.5, gy);
+      ctx.lineTo(sx - 0.5, gy);
+      ctx.stroke();
+
+      // Sketching paw with wooden pencil (freezes mid-sketch when staring!)
+      const sketchMove = (1 - stare) * Math.sin(livePhase * 5.0) * 6;
+      ctx.strokeStyle = '#e0a943';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(sx - 24 + sketchMove, sy + 16);
+      ctx.lineTo(sx - 38 + sketchMove, sy + 32);
+      ctx.stroke();
+      ctx.fillStyle = '#d98f46';
+      ctx.beginPath();
+      safeArc(sx - 22 + sketchMove, sy + 20, 7);
+      ctx.fill();
+
+      // Shiba's table, sketchbook & steaming coffee mug
+      roundRectPath(918, 474, 92, 12, 5);
+      ctx.fillStyle = '#825840';
+      ctx.fill();
+      ctx.fillRect(958, 486, 12, 62);
+      ctx.fillStyle = '#fffdf8';
+      roundRectPath(976, 468, 28, 7, 2);
+      ctx.fill();
+      ctx.fillStyle = '#c86a52';
+      roundRectPath(954, 456, 22, 18, 4);
+      ctx.fill();
+    }
+
+    // Rising steam curls from all warm drinks
+    for (const sw of state.steamWisps) {
+      const p = sw.life / sw.maxLife;
+      const alpha = Math.sin(p * Math.PI) * 0.34;
+      ctx.fillStyle = `rgba(255, 252, 245, ${alpha})`;
+      ctx.beginPath();
+      safeArc(sw.x, sw.y, sw.r);
+      ctx.fill();
+    }
+  }
+
+  function drawPendantLamps() {
+    const lampXs = [310, 640, 970];
+    lampXs.forEach((lx, idx) => {
+      const sway = Math.sin(state.time * 0.95 + idx * 1.7) * 0.045;
+      ctx.save();
+      ctx.translate(lx, -10);
+      ctx.rotate(sway);
+
+      ctx.strokeStyle = '#3d2a1f';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, 108);
+      ctx.stroke();
+
+      // Warm glowing bulb halo
+      const glow = ctx.createRadialGradient(0, 130, 4, 0, 130, 68);
+      glow.addColorStop(0, 'rgba(255, 236, 175, 0.42)');
+      glow.addColorStop(1, 'rgba(255, 236, 175, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      safeArc(0, 130, 68);
+      ctx.fill();
+
+      // Milk-glass & brass shade
+      ctx.fillStyle = '#b98946';
+      roundRectPath(-9, 102, 18, 10, 4);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff5dc';
+      ctx.beginPath();
+      ctx.moveTo(-28, 132);
+      ctx.quadraticCurveTo(-24, 108, 0, 108);
+      ctx.quadraticCurveTo(24, 108, 28, 132);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    });
+  }
+
+  function drawForegroundTableAndTraces() {
+    // Rich warm walnut foreground table
+    const tableGrad = ctx.createLinearGradient(0, 668, 0, 920);
+    tableGrad.addColorStop(0, '#8e5f43');
+    tableGrad.addColorStop(0.18, '#774d35');
+    tableGrad.addColorStop(1, '#553523');
+    ctx.fillStyle = tableGrad;
+    ctx.fillRect(-600, 668, STAGE_W + 1200, 450);
+
+    // Table edge trim & subtle wood grain
+    ctx.fillStyle = '#a87656';
+    ctx.fillRect(-600, 666, STAGE_W + 1200, 7);
+
+    ctx.strokeStyle = 'rgba(65, 38, 24, 0.25)';
+    ctx.lineWidth = 2;
+    [705, 745, 792, 842].forEach((gy, i) => {
+      ctx.beginPath();
+      ctx.moveTo(-200, gy);
+      ctx.bezierCurveTo(320, gy - 6 + i * 3, 880, gy + 6, STAGE_W + 200, gy - 2);
+      ctx.stroke();
+    });
+
+    //Persistent spreading water droplets & glossy puddles on the wooden table
+    for (const td of state.tableDrops) {
+      ctx.save();
+      ctx.translate(td.x, td.y);
+      // Darker wet wood stain underneath
+      ctx.fillStyle = 'rgba(58, 33, 19, 0.24)';
+      ctx.beginPath();
+      safeEllipse(0, 1.5, td.r * 1.12, td.r * 0.44);
+      ctx.fill();
+
+      // Glossy water droplet film
+      ctx.fillStyle = `rgba(218, 242, 255, ${0.24 + td.freshness * 0.2})`;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      safeEllipse(0, 0, td.r, td.r * 0.39);
+      ctx.fill();
+      ctx.stroke();
+
+      // Specular shine
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+      ctx.beginPath();
+      safeEllipse(-td.r * 0.35, -td.r * 0.12, Math.max(1.2, td.r * 0.22), Math.max(0.8, td.r * 0.09));
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Cream lace doily coaster under cup
+    const cx = CUP.x;
+    const cy = CUP.bottomY + 3;
+    ctx.fillStyle = 'rgba(45, 25, 14, 0.28)';
+    ctx.beginPath();
+    safeEllipse(cx, cy + 5, 128, 40);
+    ctx.fill();
+
+    // Scalloped lace edge
+    ctx.fillStyle = '#f8f1e3';
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      ctx.beginPath();
+      safeEllipse(cx + Math.cos(a) * 116, cy + Math.sin(a) * 35, 12, 6);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#fdf8ee';
+    ctx.beginPath();
+    safeEllipse(cx, cy, 115, 35);
+    ctx.fill();
+
+    // Damp coaster spots from trickling glass condensation (persistent trace)
+    ctx.save();
+    ctx.beginPath();
+    safeEllipse(cx, cy, 114, 34);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(198, 178, 152, 0.36)';
+    for (const ws of state.coasterWetSpots) {
+      ctx.beginPath();
+      safeEllipse(ws.x, ws.y, ws.r, ws.r * 0.42);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = '#e2d5be';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    safeEllipse(cx, cy, 96, 28);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Escaped fluffy foam puffs resting on coaster/table
+    for (const fp of state.tableFoamPuffs) {
+      const wob = Math.sin(state.time * 2.5 + fp.phase) * 0.6;
+      ctx.fillStyle = 'rgba(255, 245, 248, 0.94)';
+      ctx.beginPath();
+      safeArc(fp.x, fp.y + wob, fp.r);
+      safeArc(fp.x + fp.r * 0.65, fp.y + 1.5 + wob, fp.r * 0.72);
+      safeArc(fp.x - fp.r * 0.6, fp.y + 2 + wob, fp.r * 0.68);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      safeArc(fp.x - fp.r * 0.3, fp.y - fp.r * 0.3 + wob, fp.r * 0.25);
+      ctx.fill();
+    }
+  }
+
+  function cupRadiusAtY(y) {
+    const t = clamp((y - CUP.topY) / (CUP.bottomY - CUP.topY), 0, 1);
+    return {
+      rx: lerp(CUP.topRx, CUP.bottomRx, t),
+      ry: lerp(CUP.topRy, CUP.bottomRy, t)
+    };
+  }
+
+  function drawCupAndStraw() {
+    const straw = getStrawGeometry();
+
+    // 1. Back glass body
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(CUP.x - CUP.topRx, CUP.topY);
+    ctx.lineTo(CUP.x - CUP.bottomRx, CUP.bottomY);
+    safeEllipse(CUP.x, CUP.bottomY, CUP.bottomRx, CUP.bottomRy, 0, Math.PI, 0, true);
+    ctx.lineTo(CUP.x + CUP.topRx, CUP.topY);
+    safeEllipse(CUP.x, CUP.topY, CUP.topRx, CUP.topRy, 0, 0, Math.PI, true);
+    ctx.closePath();
+
+    const glassBackGrad = ctx.createLinearGradient(CUP.x - CUP.topRx, 0, CUP.x + CUP.topRx, 0);
+    glassBackGrad.addColorStop(0, 'rgba(235, 248, 255, 0.34)');
+    glassBackGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.14)');
+    glassBackGrad.addColorStop(1, 'rgba(220, 240, 250, 0.32)');
+    ctx.fillStyle = glassBackGrad;
+    ctx.fill();
+
+    // Heavy glass base thickness
+    ctx.fillStyle = 'rgba(235, 247, 255, 0.42)';
+    ctx.beginPath();
+    safeEllipse(CUP.x, CUP.bottomY - 5, CUP.bottomRx - 2, CUP.bottomRy - 2);
+    ctx.fill();
+
+    // Clip interior of cup for liquid, foam rings, foam & submerged straw check
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(CUP.x - CUP.topRx + 4, CUP.topY);
+    ctx.lineTo(CUP.x - CUP.bottomRx + 4, CUP.bottomY - 5);
+    safeEllipse(CUP.x, CUP.bottomY - 5, CUP.bottomRx - 4, CUP.bottomRy - 3, 0, Math.PI, 0, true);
+    ctx.lineTo(CUP.x + CUP.topRx - 4, CUP.topY);
+    ctx.closePath();
+    ctx.clip();
+
+    // 2. Shallow remaining strawberry-milk puddle at the very bottom
+    const waveAmp = state.isBubbling ? 4.2 : 0.8;
+    const puddleTop = CUP.puddleBaseY;
+    const puddleDim = cupRadiusAtY(puddleTop);
+
+    ctx.fillStyle = 'rgba(246, 168, 184, 0.78)';
+    ctx.beginPath();
+    ctx.moveTo(CUP.x - CUP.bottomRx, CUP.bottomY);
+    ctx.lineTo(CUP.x - puddleDim.rx, puddleTop);
+    for (let s = 0; s <= 16; s++) {
+      const u = s / 16;
+      const wx = lerp(CUP.x - puddleDim.rx, CUP.x + puddleDim.rx, u);
+      const wy = puddleTop + Math.sin(u * Math.PI * 3 + state.time * (state.isBubbling ? 16 : 2.5)) * waveAmp;
+      ctx.lineTo(wx, wy);
+    }
+    ctx.lineTo(CUP.x + CUP.bottomRx, CUP.bottomY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Liquid top meniscus ellipse
+    ctx.fillStyle = 'rgba(255, 198, 210, 0.72)';
+    ctx.beginPath();
+    safeEllipse(CUP.x, puddleTop, puddleDim.rx - 2, puddleDim.ry * 0.82);
+    ctx.fill();
+
+    // Half-melted glossy ice cubes bobbing at the bottom
+    const iceJiggle = state.isBubbling ? Math.sin(state.time * 24) * 2.2 : Math.sin(state.time * 1.8) * 0.6;
+    [[-26, 756, -0.18], [24, 758, 0.22]].forEach(([ix, iy, rot], idx) => {
+      ctx.save();
+      ctx.translate(CUP.x + ix, iy + (idx === 0 ? iceJiggle : -iceJiggle));
+      ctx.rotate(rot);
+      roundRectPath(-15, -11, 30, 22, 7);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.56)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+      ctx.lineWidth = 1.5;
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // 3. Persistent lacy foam rings clinging to inner glass wall
+    for (const ring of state.foamRings) {
+      const ryPos = CUP.puddleBaseY - ring.level;
+      if (ryPos > CUP.topY + 6) {
+        const rDim = cupRadiusAtY(ryPos);
+        ctx.strokeStyle = `rgba(255, 248, 250, ${ring.alpha})`;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 7]);
+        ctx.beginPath();
+        safeEllipse(CUP.x, ryPos, rDim.rx - 5, rDim.ry * 0.75);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // 4. Persistent fluffy pastel foam cluster inside cup
+    for (let i = 0; i < state.persistentFoam.length; i++) {
+      const pf = state.persistentFoam[i];
+      const fy = CUP.puddleBaseY - 4 - pf.heightFrac * state.foamLevel;
+      if (fy < CUP.topY - 12) continue;
+      const dim = cupRadiusAtY(fy);
+      const fx = CUP.x + pf.relX * (dim.rx - 10);
+      const wob = (state.isBubbling ? 2.2 : 0.5) * Math.sin(state.time * 5 + pf.wobblePhase);
+
+      ctx.fillStyle = pf.tint;
+      ctx.beginPath();
+      safeArc(fx + wob, fy, pf.r);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      safeArc(fx + wob - pf.r * 0.3, fy - pf.r * 0.3, pf.r * 0.28);
+      ctx.fill();
+    }
+
+    ctx.restore(); // end interior clip
+
+    // 5. Candy-striped bendy straw (drawn between back & front glass sheen)
+    drawCandyStraw(straw);
+
+    // 6. Active rising bukubuku bubbles & pops
+    for (const b of state.liveBubbles) {
+      ctx.fillStyle = 'rgba(255, 240, 246, 0.82)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      safeArc(b.x, b.y, b.r);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      safeArc(b.x - b.r * 0.32, b.y - b.r * 0.32, b.r * 0.26);
+      ctx.fill();
+    }
+
+    // Flying splash droplets
+    ctx.fillStyle = 'rgba(235, 248, 255, 0.88)';
+    for (const sp of state.splashParticles) {
+      ctx.beginPath();
+      safeArc(sp.x, sp.y, sp.r);
+      ctx.fill();
+    }
+
+    // 7. Front glass highlights, rim & trickling exterior condensation drops
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(CUP.x - CUP.topRx, CUP.topY);
+    ctx.lineTo(CUP.x - CUP.bottomRx, CUP.bottomY);
+    safeEllipse(CUP.x, CUP.bottomY, CUP.bottomRx, CUP.bottomRy, 0, Math.PI, 0, true);
+    ctx.lineTo(CUP.x + CUP.topRx, CUP.topY);
+    ctx.stroke();
+
+    // Vertical curved specular glass reflection ribbons
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(CUP.x - CUP.topRx + 22, CUP.topY + 34);
+    ctx.lineTo(CUP.x - CUP.bottomRx + 17, CUP.bottomY - 24);
+    ctx.stroke();
+
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(CUP.x + CUP.topRx - 20, CUP.topY + 38);
+    ctx.lineTo(CUP.x + CUP.bottomRx - 15, CUP.bottomY - 26);
+    ctx.stroke();
+
+    // Cup top glass rim ellipse
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    safeEllipse(CUP.x, CUP.topY, CUP.topRx, CUP.topRy);
+    ctx.stroke();
+
+    // Exterior condensation trails & drops
+    for (const cd of state.condensationDrops) {
+      ctx.fillStyle = 'rgba(225, 245, 255, 0.42)';
+      for (const tr of cd.trail) {
+        const ty = lerp(CUP.topY + 30, CUP.bottomY - 4, tr.t);
+        const dim = cupRadiusAtY(ty);
+        const tx = CUP.x + Math.sin(tr.angle) * (dim.rx - 4);
+        ctx.beginPath();
+        safeArc(tx, ty + Math.cos(tr.angle) * dim.ry * 0.6, 1.3);
+        ctx.fill();
+      }
+      const dy = lerp(CUP.topY + 30, CUP.bottomY - 4, cd.t);
+      const dim = cupRadiusAtY(dy);
+      const dx = CUP.x + Math.sin(cd.angle) * (dim.rx - 4);
+      const finalY = dy + Math.cos(cd.angle) * dim.ry * 0.6;
+
+      ctx.fillStyle = 'rgba(232, 248, 255, 0.85)';
+      ctx.beginPath();
+      safeEllipse(dx, finalY, cd.r * 0.85, cd.r * 1.25);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      safeArc(dx - 0.7, finalY - 0.8, cd.r * 0.32);
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    // 8. Gentle text-free touch affordance ring when untouched
+    if ((!state.hasBubbledOnce || state.idleTime > 16) && !state.isDraggingStraw) {
+      const pulse = (state.time * 0.85) % 1;
+      const guideY = lerp(straw.bendY + 15, CUP.puddleBaseY - 12, pulse);
+      const alpha = Math.sin(pulse * Math.PI) * 0.52;
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 244, 214, ${alpha})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      safeArc(lerp(straw.bendX, straw.tipX, pulse), guideY, 18 + pulse * 10);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(255, 244, 214, ${alpha * 0.45})`;
+      ctx.beginPath();
+      safeArc(lerp(straw.bendX, straw.tipX, pulse), guideY, 8);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawCandyStraw(straw) {
+    const { tipX, tipY, bendX, bendY, mouthX, mouthY } = straw;
+    const strawW = 15;
+
+    ctx.save();
+    // Soft shadow inside glass
+    ctx.strokeStyle = 'rgba(90, 55, 65, 0.16)';
+    ctx.lineWidth = strawW + 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(tipX + 3, tipY);
+    ctx.lineTo(bendX + 3, bendY);
+    ctx.lineTo(mouthX + 3, mouthY);
+    ctx.stroke();
+
+    // Cream straw base tube
+    ctx.strokeStyle = '#fff9f2';
+    ctx.lineWidth = strawW;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(bendX, bendY);
+    ctx.lineTo(mouthX, mouthY);
+    ctx.stroke();
+
+    // Cheerful coral-pink candy stripes along main shaft
+    const steps = 11;
+    ctx.strokeStyle = '#ef7689';
+    ctx.lineWidth = strawW - 1;
+    for (let i = 0; i < steps; i += 2) {
+      const t0 = i / steps;
+      const t1 = Math.min(1, (i + 0.8) / steps);
+      ctx.beginPath();
+      ctx.moveTo(lerp(tipX, bendX, t0), lerp(tipY, bendY, t0));
+      ctx.lineTo(lerp(tipX, bendX, t1), lerp(tipY, bendY, t1));
+      ctx.stroke();
+    }
+    // Stripes on upper mouth segment
+    for (let i = 0; i < 4; i += 2) {
+      const t0 = i / 4;
+      const t1 = (i + 0.85) / 4;
+      ctx.beginPath();
+      ctx.moveTo(lerp(bendX, mouthX, t0), lerp(bendY, mouthY, t0));
+      ctx.lineTo(lerp(bendX, mouthX, t1), lerp(bendY, mouthY, t1));
+      ctx.stroke();
+    }
+
+    // Bendy accordion rings at the elbow (compresses slightly when pressed down!)
+    const ringSpread = lerp(4.2, 2.8, state.strawPress);
+    for (let r = -2; r <= 2; r++) {
+      const rx = bendX + r * 1.1;
+      const ry = bendY + r * ringSpread;
+      ctx.fillStyle = r % 2 === 0 ? '#fff9f2' : '#f49aa8';
+      ctx.strokeStyle = 'rgba(180, 95, 110, 0.35)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      safeEllipse(rx, ry, strawW * 0.58, 3.2, -0.2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Bottom press squash ripple when touching glass floor
+    if (state.strawPress >= 0.88) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      safeEllipse(tipX, tipY + 2, 14 + Math.sin(state.time * 22) * 3, 4.5);
+      ctx.stroke();
+    }
+
+    // Straw opening ellipse at top tip
+    ctx.fillStyle = '#d45a6d';
+    ctx.strokeStyle = '#fff9f2';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    safeEllipse(mouthX, mouthY, 4.5, 7.5, 0.55);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // ==================== VISUAL COLLECTIONS (TEXT-FREE) ====================
+
+  function drawCollections() {
+    // 1. LEFT COLLECTION RAIL: Bukubuku Bubble Gems (鳴らした回数の記録)
+    const lx = 20;
+    const ly = 72;
+    const lw = 84;
+    const lh = 736;
+    const lbounce = Math.sin(state.leftRackBounce * Math.PI) * 4;
+
+    ctx.save();
+    ctx.translate(lbounce, 0);
+
+    // Cozy wooden plaque
+    roundRectPath(lx, ly, lw, lh, 22);
+    ctx.fillStyle = 'rgba(66, 42, 29, 0.84)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(216, 179, 138, 0.55)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Top Emblem: Mini striped straw & bubble icon (zero text)
+    ctx.fillStyle = 'rgba(255, 245, 232, 0.16)';
+    ctx.beginPath();
+    safeArc(lx + lw * 0.5, ly + 38, 25);
+    ctx.fill();
+
+    ctx.strokeStyle = '#ef7689';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(lx + 34, ly + 52);
+    ctx.lineTo(lx + 44, ly + 26);
+    ctx.lineTo(lx + 55, ly + 21);
+    ctx.stroke();
+    ctx.fillStyle = '#d8f3ff';
+    ctx.beginPath();
+    safeArc(lx + 53, ly + 46, 8);
+    safeArc(lx + 35, ly + 31, 5);
+    ctx.fill();
+
+    // Crown Rainbow Bubbles (1 large crown pearl per 10 bukubukus!)
+    const crowns = Math.min(6, Math.floor(state.bubbleCount / 10));
+    const singles = state.bubbleCount % 10;
+
+    let cursorY = ly + 86;
+    if (crowns > 0) {
+      for (let c = 0; c < crowns; c++) {
+        const cx = lx + 26 + (c % 2) * 32;
+        const cy = cursorY + Math.floor(c / 2) * 36;
+        const grad = ctx.createRadialGradient(cx - 4, cy - 4, 2, cx, cy, 14);
+        grad.addColorStop(0, '#ffffff');
+        grad.addColorStop(0.5, '#ffd778');
+        grad.addColorStop(1, '#f48fb1');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        safeArc(cx, cy, 13);
+        ctx.fill();
+        ctx.strokeStyle = '#fff9d6';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      cursorY += Math.ceil(crowns / 2) * 38 + 10;
+    }
+
+    // 10-slot pastel bubble gem tray
+    const displaySingles = state.bubbleCount >= 60 ? 10 : singles;
+    for (let s = 0; s < 10; s++) {
+      const sx = lx + 26 + (s % 2) * 32;
+      const sy = cursorY + Math.floor(s / 2) * 44;
+      if (sy > ly + lh - 28) break;
+
+      ctx.fillStyle = 'rgba(35, 20, 12, 0.36)';
+      ctx.beginPath();
+      safeArc(sx, sy, 11.5);
+      ctx.fill();
+
+      if (s < displaySingles) {
+        const hue = ((s + crowns * 3) * 36) % 360;
+        ctx.fillStyle = `hsla(${hue}, 82%, 82%, 0.92)`;
+        ctx.beginPath();
+        safeArc(sx, sy, 11);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        safeArc(sx - 3.5, sy - 3.5, 3.2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // 2. RIGHT COLLECTION RAIL: Gaze Portrait Gallery (見つめてきた視線の記録)
+    const rx = 1176;
+    const ry = 72;
+    const rw = 84;
+    const rh = 736;
+
+    ctx.save();
+    roundRectPath(rx, ry, rw, rh, 22);
+    ctx.fillStyle = 'rgba(66, 42, 29, 0.84)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(216, 179, 138, 0.55)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Top Emblem: Pair of wide deadpan cartoon eyes (zero text)
+    ctx.fillStyle = 'rgba(255, 245, 232, 0.16)';
+    ctx.beginPath();
+    safeArc(rx + rw * 0.5, ry + 36, 24);
+    ctx.fill();
+    drawDeadpanEyes(rx + rw * 0.5, ry + 36, 9, 7.2, -12, 3);
+
+    // 7 Character Gaze Medallions
+    state.gazeRecords.forEach((rec, idx) => {
+      const mx = rx + rw * 0.5;
+      const my = 152 + idx * 82;
+      const pop = 1 + Math.sin(rec.bounce * Math.PI) * 0.18;
+
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.scale(pop, pop);
+
+      // Golden/warm medallion frame
+      ctx.fillStyle = rec.unlocked ? '#f5ebd8' : 'rgba(35, 20, 12, 0.42)';
+      ctx.beginPath();
+      safeArc(0, 0, 26);
+      ctx.fill();
+
+      ctx.strokeStyle = rec.unlocked ? (rec.count >= 5 ? '#f3c458' : '#c89e6e') : 'rgba(180, 145, 115, 0.35)';
+      ctx.lineWidth = rec.count >= 5 ? 3.4 : 2.2;
+      ctx.stroke();
+
+      if (rec.unlocked) {
+        drawMiniGazePortrait(rec.id);
+        // Star pips orbiting medallion showing accumulated stares (text-free!)
+        const pips = Math.min(8, rec.count);
+        for (let p = 0; p < pips; p++) {
+          const ang = -Math.PI * 0.5 + (p / 8) * Math.PI * 2;
+          const px = Math.cos(ang) * 31;
+          const py = Math.sin(ang) * 31;
+          ctx.fillStyle = p >= 4 ? '#ffd55a' : '#fff2b2';
+          ctx.beginPath();
+          safeArc(px, py, 3.1);
+          ctx.fill();
+        }
+      } else {
+        // Mystery sleepy eyes silhouette before unlocked
+        ctx.strokeStyle = 'rgba(215, 188, 160, 0.45)';
+        ctx.lineWidth = 2;
+        [-7, 7].forEach((ox) => {
+          ctx.beginPath();
+          safeArc(ox, 1, 4.5, 0.15, Math.PI - 0.15);
+          ctx.stroke();
+        });
+      }
+
+      ctx.restore();
+    });
+
+    // Mini pair-of-eyes token stack at bottom of right rail
+    const miniEyeTokens = Math.min(12, state.totalStareEvents);
+    for (let e = 0; e < miniEyeTokens; e++) {
+      const ex = rx + 22 + (e % 3) * 20;
+      const ey = 724 + Math.floor(e / 3) * 18;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      safeArc(ex - 3.2, ey, 3.3);
+      safeArc(ex + 3.2, ey, 3.3);
+      ctx.fill();
+      ctx.fillStyle = '#231710';
+      ctx.beginPath();
+      safeArc(ex - 3.6, ey, 1.6);
+      safeArc(ex + 2.8, ey, 1.6);
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    // 3. Flying tokens arcing to Left or Right rails
+    for (const tk of state.flyingTokens) {
+      ctx.save();
+      ctx.translate(tk.x, tk.y);
+      if (tk.kind === 'bubble') {
+        ctx.fillStyle = `hsla(${tk.hue}, 85%, 84%, 0.95)`;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        safeArc(0, 0, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        safeArc(-4, -4, 3.5);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(255, 248, 224, 0.92)';
+        ctx.beginPath();
+        safeEllipse(0, 0, 15, 10);
+        ctx.fill();
+        drawDeadpanEyes(0, 0, 5.2, 4.2, -1, 0);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawMiniGazePortrait(id) {
+    if (id === 'bear') {
+      ctx.fillStyle = '#8b5e3c';
+      ctx.beginPath();
+      safeArc(-12, -11, 6);
+      safeArc(12, -11, 6);
+      safeArc(0, 2, 16);
+      ctx.fill();
+      ctx.fillStyle = '#e8cfb2';
+      ctx.beginPath();
+      safeEllipse(0, 7, 7, 5);
+      ctx.fill();
+      drawDeadpanEyes(0, -1, 6.5, 4.4, -4, 1);
+    } else if (id === 'rabbit') {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      safeEllipse(-6, -15, 4, 10);
+      safeEllipse(6, -15, 4, 10);
+      safeArc(0, 3, 15);
+      ctx.fill();
+      drawDeadpanEyes(0, 1, 6, 4.3, -4, 1);
+    } else if (id === 'cat') {
+      ctx.fillStyle = '#fbf3e4';
+      ctx.beginPath();
+      ctx.moveTo(-14, -4);
+      ctx.lineTo(-11, -18);
+      ctx.lineTo(-2, -11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#df954e';
+      ctx.beginPath();
+      ctx.moveTo(14, -4);
+      ctx.lineTo(11, -18);
+      ctx.lineTo(2, -11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fbf3e4';
+      ctx.beginPath();
+      safeArc(0, 3, 15);
+      ctx.fill();
+      drawDeadpanEyes(0, 1, 6, 4.3, -4, 1);
+    } else if (id === 'hamster') {
+      ctx.fillStyle = '#f0ba73';
+      ctx.beginPath();
+      safeArc(-11, -10, 5);
+      safeArc(11, -10, 5);
+      safeArc(0, 3, 15);
+      safeArc(-11, 6, 7);
+      safeArc(11, 6, 7);
+      ctx.fill();
+      drawDeadpanEyes(0, 0, 5.8, 4.1, -4, 1);
+    } else if (id === 'shiba') {
+      ctx.fillStyle = '#d98f46';
+      ctx.beginPath();
+      ctx.moveTo(-13, -4);
+      ctx.lineTo(-11, -18);
+      ctx.lineTo(-2, -11);
+      ctx.moveTo(13, -4);
+      ctx.lineTo(11, -18);
+      ctx.lineTo(2, -11);
+      ctx.fill();
+      ctx.beginPath();
+      safeArc(0, 3, 15);
+      ctx.fill();
+      drawDeadpanEyes(0, 0, 6, 4.2, -4, 1);
+      ctx.strokeStyle = '#c89b3c';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      safeArc(-6, 3, 5);
+      safeArc(6, 3, 5);
+      ctx.stroke();
+    } else if (id === 'penguin') {
+      ctx.fillStyle = '#3b4654';
+      ctx.beginPath();
+      safeArc(0, 2, 15);
+      ctx.fill();
+      ctx.fillStyle = '#d95b5b';
+      roundRectPath(-12, 11, 24, 5, 2);
+      ctx.fill();
+      ctx.fillStyle = '#f2a93b';
+      ctx.beginPath();
+      safeEllipse(0, 5, 4.5, 3);
+      ctx.fill();
+      drawDeadpanEyes(0, -1, 5.8, 4.1, -4, 1);
+    } else if (id === 'bird') {
+      ctx.fillStyle = '#6da6c9';
+      ctx.beginPath();
+      safeArc(0, 2, 14);
+      ctx.fill();
+      ctx.fillStyle = '#f2b144';
+      ctx.beginPath();
+      safeEllipse(0, 6, 4, 2.8);
+      ctx.fill();
+      drawDeadpanEyes(0, 0, 5.5, 4.0, -4, 1);
+    }
+  }
+
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    drawWallsAndWindows();
+    drawBackDecorAndClock();
+    drawSunbeamsAndDust();
+    drawCafeCharacters();
+    drawPendantLamps();
+    drawForegroundTableAndTraces();
+    drawCupAndStraw();
+    drawCollections();
+
+    // Subtle comedic hush vignette while everyone is silently staring at you
+    if (state.stareBlend > 0.02) {
+      const vig = ctx.createRadialGradient(CUP.x, 520, 220, CUP.x, 440, 780);
+      vig.addColorStop(0, 'rgba(30, 18, 12, 0)');
+      vig.addColorStop(1, `rgba(30, 18, 12, ${state.stareBlend * 0.14})`);
+      ctx.fillStyle = vig;
+      ctx.fillRect(-400, -200, STAGE_W + 800, STAGE_H + 400);
+    }
+
+    ctx.restore();
+  }
+
+  // Main Animation Loop (dt strictly clamped >= 0)
+  let lastTimestamp = null;
+  function mainLoop(timestamp) {
+    if (lastTimestamp === null) {
+      lastTimestamp = timestamp;
+    }
+    const rawDt = (timestamp - lastTimestamp) / 1000;
+    const dt = Math.min(0.05, Math.max(0, rawDt));
+    lastTimestamp = timestamp;
+
+    update(dt);
+    render();
+    requestAnimationFrame(mainLoop);
+  }
+
+  requestAnimationFrame(mainLoop);
+})();
+</script>
+</body>
+</html>
